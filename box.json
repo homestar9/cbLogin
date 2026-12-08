@@ -1,0 +1,106 @@
+{
+    "name":"cblogin",
+    "version":"3.3.0",
+    "private":false,
+    "location":"forgeboxStorage",
+    "author":"Angry Sam Productions, Inc. <dave@angrysam.com>",
+    "homepage":"https://github.com/homestar9/cbLogin",
+    "repository":{
+        "type":"git",
+        "url":"https://github.com/homestar9/cbLogin"
+    },
+    "bugs":"https://github.com/homestar9/cbLogin/issues",
+    "changelog":"https://github.com/homestar9/cbLogin/blob/master/CHANGELOG.md",
+    "license":[
+        {
+            "type":"MIT",
+            "URL":"https://github.com/homestar9/cbLogin/blob/master/LICENSE"
+        }
+    ],
+    "keywords":["login","authentication","cbauth","password reset","two-factor","remember-me","coldbox"],
+    "shortDescription":"Login screens, password reset, IP throttling, remember-me and two-factor for ColdBox apps, built on cbAuth",
+    "slug":"cblogin",
+    "type":"modules",
+    "packageDirectory":"cblogin",
+    "dependencies":{
+        "mixr":"^3.0.0",
+        "cbmessagebox":"^4.0.0+58",
+        "cbvalidation":"^4.4.0",
+        "cbauth":"^7.0.0",
+        "cbmailservices":"^2.8.0+1"
+    },
+    "devDependencies":{
+        "commandbox-cfformat":"*",
+        "commandbox-docbox":"*",
+        "commandbox-dotenv":"*",
+        "commandbox-cfconfig":"*",
+        "rememberMe":"^2.0.0"
+    },
+    "ignore":[
+        "**/.*",
+        "/.agents/",
+        "/build/",
+        "/coldbox/",
+        "/modules/",
+        "/node_modules/",
+        "/testbox/",
+        "/plans/",
+        "/resources/",
+        "/test-harness/",
+        "/tests/",
+        "/test-results/",
+        "/temp/",
+        "/package.json",
+        "/package-lock.json",
+        "/vite.config.js",
+        "/server-*.json",
+        "/docker-compose.yml",
+                "**/AGENTS.md",
+        "**/CLAUDE.md",
+        "/includes/hot",
+        "/webpack.config.js",
+        "/vitest.config.js",
+        "/playwright.config.js",
+        "/playwright-report/",
+        "/server*.json",
+        "/*.code-workspace",
+        "/DEVNOTES.md",
+        "**/*.bak",
+        "**/*.zip",
+        "**/*.tar",
+        "**/*.tar.gz",
+        "**/*.tgz",
+        "**/*.7z",
+        "**/*.rar"
+    ],
+    "scripts":{
+        "install:dependencies":"install && cd test-harness && install",
+        "format":"cfformat run helpers,models,test-harness/tests/,ModuleConfig.cfc --overwrite",
+        "format:watch":"cfformat watch helpers,models,test-harness/tests/,ModuleConfig.cfc ./.cfformat.json",
+        "format:check":"cfformat check helpers,models,test-harness/tests/,ModuleConfig.cfc ./.cfformat.json",
+        "start:boxlang":"server start serverConfigFile=server-boxlang-cfml@1.json",
+        "start:lucee6":"server start serverConfigFile=server-lucee@6.json",
+        "start:2023":"server start serverConfigFile=server-adobe@2023.json",
+        "stop:boxlang":"server stop serverConfigFile=server-boxlang-cfml@1.json",
+        "stop:lucee6":"server stop serverConfigFile=server-lucee@6.json",
+        "stop:2023":"server stop serverConfigFile=server-adobe@2023.json",
+        "logs:boxlang":"server log serverConfigFile=server-boxlang-cfml@1.json",
+        "logs:lucee6":"server log serverConfigFile=server-lucee@6.json --follow",
+        "logs:2023":"server log serverConfigFile=server-adobe@2023.json --follow",
+        "forget:boxlang":"server forget serverConfigFile=server-boxlang-cfml@1.json",
+        "forget:lucee6":"server forget serverConfigFile=server-lucee@6.json",
+        "forget:2023":"server forget serverConfigFile=server-adobe@2023.json",
+        "test:engines":"release test"
+    },
+    "testbox":{
+        "runner":"http://localhost:55725/tests/runner.cfm"
+    },
+    "installPaths":{
+        "rememberMe":"modules/rememberMe/",
+        "mixr":"modules/mixr/",
+        "cbmessagebox":"modules/cbmessagebox/",
+        "cbvalidation":"modules/cbvalidation/",
+        "cbmailservices":"modules/cbmailservices/",
+        "cbauth":"modules/cbauth/"
+    }
+}

@@ -1,0 +1,27 @@
+{
+    "name":"Login Module Tester",
+    "version":"0.0.0",
+    "slug":"login-tester",
+    "private":true,
+    "description":"",
+    "dependencies":{
+        "coldbox":"^8.0.0"
+    },
+    "devDependencies":{
+        "testbox":"^7",
+        "cbjsoup":"^1.1.0",
+        "cbsecurity":"^3.4.1+2",
+        "qb":"^13.0.0"
+    },
+    "installPaths":{
+        "coldbox":"coldbox/",
+        "testbox":"testbox/",
+        "cbjsoup":"modules/cbjsoup/",
+        "cbsecurity":"modules/cbsecurity/",
+        "qb":"modules/qb/"
+    },
+    "testbox":{
+        "runner":"http://localhost:55725/tests/runner.cfm"
+    },
+    "reinitWatchDirectory":"../"
+}

@@ -1,0 +1,14 @@
+/**
+ * login.scss
+ *
+ * The module's own blocks only, for a host that supplies the kit itself through a
+ * theme provider (settings.themeProvider). The host's stylesheet brings the kit
+ * classes under its own prefix, plus the fonts; this adds the page frame, the brand
+ * mark, the meta line and the small pieces inside the card.
+ *
+ * A provider that returns `shipModuleCss: false` skips this file and styles those
+ * blocks itself.
+ */
+
+// "login/index", not "login": the bare name would resolve to this file.
+@use "login/index";

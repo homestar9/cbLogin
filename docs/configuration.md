@@ -1,0 +1,1013 @@
+# Configuration and customization
+
+All login settings live under `moduleSettings.cblogin` in
+`config/ColdBox.cfc`. You can override one nested value without copying its
+siblings. The module fills in any missing defaults when it loads.
+
+```cfc
+moduleSettings = {
+    "cblogin": {
+        "titleSuffix": " | My Application",
+        "styling": {
+            "accent": "#6f42c1"
+        }
+    }
+};
+```
+
+## Service and general settings
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `authenticationService` | `authenticationService@cbauth` | WireBox name of the cbAuth-compatible authentication service. |
+| `rememberMeService` | Empty | WireBox name of the optional remember-me service. |
+| `mailService` | `mailService@cbmailservices` | WireBox name of the outbound mail service. |
+| `auditService` | Empty (required) | WireBox name of your `ILoginAuditService` implementation. The module throws `login.MissingAuditService` while this is empty. |
+| `noIndex` | `true` | Adds a `noindex` robots meta tag to login pages. |
+| `titleSuffix` | Empty | Text appended to each page title, such as the application name. |
+| `themeProvider` | Empty | WireBox name of an optional `ILoginThemeProvider` that gives the login pages your application's theme. See [Use your application's theme](#use-your-applications-theme). |
+
+`auditService` is the one service you must always set. The module ships no
+audit backend of its own. See
+[Provide an audit service](../README.md#4-provide-an-audit-service) in the
+readme for a copy-paste implementation. The other service names can stay at
+their defaults unless you are replacing a service with your own
+implementation.
+
+## Form and account settings
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `login.header` | `Please Log In` | Heading above the login form. |
+| `login.title` | `Login` | Login page title. |
+| `username.label` | `Email Address` | Username field label. |
+| `username.type` | `email` | cbValidation type for usernames. Use `string` for non-email usernames. |
+| `username.maxSize` | `128` | Maximum accepted username length. |
+| `username.autocomplete` | `email` | Browser autocomplete value for the username field. |
+| `username.placeholder` | Empty | Username field placeholder. |
+| `password.label` | `Password` | Password field label. |
+| `password.minSize` | `8` | Minimum length for a new password. |
+| `password.maxSize` | `128` | Maximum accepted password length. |
+| `password.autocomplete` | `current-password` | Browser autocomplete value on the login form. |
+| `password.placeholder` | Empty | Password field placeholder. |
+
+The module validates password length but does not define password hashing or
+complexity rules. Your User and password service own those decisions.
+
+## Password reset and email
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `reset.header` | `Reset Password` | Reset request form heading. |
+| `reset.title` | `Reset Password` | Reset request page title. |
+| `reset.event` | `login.update.` | Event used to build the link in the reset email. |
+| `reset.emailSubject` | `Password Reset Request` | Reset email subject. |
+| `reset.expireHours` | `24` | Number of hours before a reset key expires. |
+| `update.header` | `Update Password` | New password form heading. |
+| `update.title` | `Update Password` | New password page title. |
+| `update.emailSubject` | `Your Password Has Been Changed` | Confirmation email subject. |
+| `email.from` | `webmaster@domain.com` | Sender address. Change this before production. |
+| `email.layout` | `email` | Layout used to wrap email views. Empty renders only the view. |
+| `email.layoutModule` | `login` | Module containing the email layout. |
+| `email.type` | `html` | Outbound email body type. |
+| `email.linkBaseUrl` | Empty | Trusted origin for links in emails, such as `https://www.example.com`. Set this in production. See [Protect reset links](#protect-reset-links). |
+| `email.mastheadHelper` | `/login/includes/helpers/emailMasthead.cfm` | Optional helper used by the shipped email templates. |
+| `email.styleHelper` | `/login/includes/helpers/emailStyles.cfm` | Optional helper used by the shipped email templates. |
+
+cbMailServices sends through the provider or CFML engine mail server configured
+by the host application. A successful reset request does not guarantee
+delivery. Failed sends are written to the application log.
+
+The reset workflow expects `retrieveUserByUsername( emailAddress )` to locate
+the account. Applications that use a non-email login name must still support
+email lookup in that method.
+
+Every reset request counts as a failed attempt for IP throttling, even when an
+email is sent. This limits how many reset emails one client can trigger. See
+[IP throttling and human verification](#ip-throttling-and-human-verification).
+
+### Protect reset links
+
+The reset email contains a link with a one-time reset key. By default,
+ColdBox builds that link from the incoming request's `Host` or
+`X-Forwarded-Host` header, and a visitor can forge both. An attacker could
+request a reset for someone else's address with a forged host. The real
+email would then point at the attacker's site, and one click would hand them
+a working reset key.
+
+Use one of these fixes in production:
+
+1. Set `email.linkBaseUrl` to your site's origin: a scheme and host, with an
+   optional port and no path. The module then ignores the request's host
+   for links in emails.
+
+   ```cfc
+   "cblogin": {
+       "email": {
+           "linkBaseUrl": "https://www.example.com"
+       }
+   }
+   ```
+
+2. Or give your whole application a fixed base URL in `config/Router.cfc`.
+   This also protects every other link your application builds.
+
+   ```cfc
+   function configure() {
+       setMultiDomainDiscovery( false );
+       setBaseUrl( "https://www.example.com" );
+       // ... routes
+   }
+   ```
+
+   Turning off `multiDomainDiscovery` alone is not enough. Without
+   `setBaseUrl()`, ColdBox takes the base URL from the first request after
+   startup, and that request's host can be forged too.
+
+An invalid `linkBaseUrl`, such as one with a path, throws
+`login.InvalidLinkBaseUrl` on the first reset request. When `linkBaseUrl` is
+empty and `multiDomainDiscovery` is on, the module logs one warning per
+application start.
+
+## Redirects
+
+| Setting | Default | When it is used |
+| --- | --- | --- |
+| `relocate.onLogin` | `login.` | Fallback destination after login. |
+| `relocate.onLogOut` | `login.` | Destination after logout. |
+| `relocate.onAlreadyLoggedIn` | `login.` | Destination when an authenticated user opens reset or update. |
+| `relocate.onResetComplete` | `login.` | Destination after requesting a reset. |
+| `relocate.onUpdateComplete` | `login.` | Destination after changing a password. |
+| `relocate.onUpdateInvalidKey` | `login.` | Destination for an invalid or expired reset link. |
+| `relocate.onAuthenticationDenied` | `login.` | Destination when `canAuthenticate()` returns false. |
+| `relocate.onBlockedRequest` | `cblogin:errors.onBlockedRequest` | Event rendered for a blocked IP. |
+| `relocate.honorReturnTarget` | `true` | Allows a safe explicit or cbSecurity-captured return target. |
+| `relocate.allowedRedirectHosts` | `[]` | Extra hosts allowed for absolute return targets. |
+
+Destinations may be ColdBox events, root-relative paths, or full URLs where
+allowed. The module chooses a successful login destination in this order:
+
+1. A `target` query or form value
+2. cbSecurity's `_securedUrl` request or flash value
+3. `relocate.onLogin`
+
+Every value is normalized and checked before use. A same-site absolute URL is
+reduced to its path. An unsafe target falls back to `onLogin` and is logged at
+warn level.
+
+To always send users to one destination:
+
+```cfc
+"cblogin": {
+    "relocate": {
+        "honorReturnTarget": false,
+        "onLogin": "dashboard.index"
+    }
+}
+```
+
+To allow a trusted external destination:
+
+```cfc
+"cblogin": {
+    "relocate": {
+        "allowedRedirectHosts": [ "sso.example.com" ]
+    }
+}
+```
+
+Only add hosts that your application intentionally trusts.
+
+## Already logged-in panel
+
+An authenticated visitor who opens `/login/` sees a welcome panel instead of
+the login form.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `alreadyLoggedIn.continueLabel` | `Continue` | Continue button label. |
+| `alreadyLoggedIn.continueTarget` | Empty | Explicit event, path, or URL for the Continue button. |
+| `alreadyLoggedIn.message` | Empty | Developer-authored HTML shown below the controls. |
+
+When `continueTarget` is empty, the panel uses the resolved return target. The
+button is hidden if it would point back to the login page.
+
+`message` is rendered as raw HTML. Treat it like a view file and never fill it
+with user-controlled content.
+
+## IP throttling and human verification
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `security.humanVerifier` | Empty | WireBox name of an `IHumanVerifier`. |
+| `security.enableBlockedIp` | `true` | Enables temporary IP blocking. `false` turns blocking off completely, and existing blocks are ignored. |
+| `security.minFailedLoginsByIp` | `5` | Failures before a configured human challenge appears. |
+| `security.maxFailedLoginsByIp` | `10` | Failures before the IP is blocked. |
+| `security.maxSeconds` | `1800` | Sliding window used to count failures. |
+| `security.blockSeconds` | `3600` | Length of an IP block. |
+| `security.trustUpstream` | `false` | Reads the client IP from a proxy header instead of the connecting address. |
+| `security.upstreamIpHeader` | Empty | Header read when `trustUpstream` is true. Empty means `X-Forwarded-For`. |
+
+These count as failures: wrong passwords, failed form validation, failed
+human checks, denied accounts, and every password reset request.
+
+### Behind a proxy
+
+Leave `trustUpstream` false unless the application is behind a proxy you
+control and visitors cannot reach the application directly. Otherwise, a
+visitor can forge the forwarded IP header and avoid throttling.
+
+When `trustUpstream` is true, the module reads `upstreamIpHeader` and uses its
+**rightmost** entry. Most proxies (nginx, AWS load balancers, Cloudflare) add
+the address they saw to the END of `X-Forwarded-For`, after whatever the
+visitor sent. So the rightmost entry is the one your proxy wrote, and the
+entries before it may be made up.
+
+- **One proxy in front of the application:** leave `upstreamIpHeader` empty.
+- **A CDN in front of a load balancer:** the rightmost `X-Forwarded-For` entry
+  is the CDN's server, not the visitor. Name the header your CDN sets for the
+  visitor, such as `"upstreamIpHeader": "CF-Connecting-IP"` for Cloudflare.
+  Make sure visitors cannot reach the load balancer without going through the
+  CDN, or they can send that header themselves.
+
+### Add a human verifier
+
+The module does not ship a production CAPTCHA implementation. The mocks in
+`models/testing/` (`MockHumanVerifier`, `MockTwoFactorProvider`,
+`MockThemeProvider`) exist only for the module's own tests. Never name them in
+a real application's settings: the human-check mock always passes.
+
+Create a
+singleton that implements `cblogin.interfaces.IHumanVerifier`:
+
+```cfc
+component implements="cblogin.interfaces.IHumanVerifier" singleton {
+
+    /**
+     * Return the challenge markup inserted into the form.
+     */
+    string function renderChallenge() {
+        return '<div class="my-human-challenge"></div>';
+    }
+
+    /**
+     * Validate provider-specific values from the submitted form.
+     *
+     * @formScope Submitted request values.
+     */
+    boolean function validateResponse( required struct formScope ) {
+        // Call your provider's server-side verification endpoint.
+        return false;
+    }
+
+    /**
+     * Return scripts or markup needed in the page head.
+     */
+    string function getHeadMarkup() {
+        return '<script src="https://provider.example/challenge.js" async defer></script>';
+    }
+}
+```
+
+Map the component in WireBox and configure its alias:
+
+```cfc
+"cblogin": {
+    "security": {
+        "humanVerifier": "HumanVerifier@myapp"
+    }
+}
+```
+
+The challenge appears only after `minFailedLoginsByIp` failures. From then on,
+the module calls `validateResponse()` on every login and reset submit before
+the password is checked or a reset email is sent. `formScope` holds the
+submitted form, so read your provider's own field from it, such as
+`g-recaptcha-response` for reCAPTCHA. A failed check shows "Please prove that
+you are human" and counts as a failed attempt. The hard IP block still works
+when no verifier is configured.
+
+## Two-factor authentication
+
+Two-factor authentication (2FA) adds a second step after the password: a code
+from an authenticator app, a code sent by text message or email, or a recovery
+code. It is off by default.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `twoFactor.provider` | Empty | WireBox name of your `ITwoFactorProvider`. Empty means no second step. |
+| `twoFactor.header` | `Two-Step Verification` | Heading on the code page. |
+| `twoFactor.title` | `Verify` | Page title of the code page. |
+| `twoFactor.pendingSeconds` | `300` | How long a correct password stays valid while the user finds their code. |
+
+### Who does what
+
+- **The login module** holds the login open after a correct password, shows the
+  code page at `/login/two-factor/`, and finishes the login when the code is
+  accepted. Nobody is logged in until then.
+- **Your provider** creates, sends, stores, and checks the codes.
+- **Your application** stores each user's 2FA settings and provides the screens
+  where a user turns 2FA on (scanning a QR code, confirming a phone number).
+  Those screens are part of your account pages, not the login module.
+
+The module ships no production provider. These ForgeBox modules can do the heavy
+lifting inside yours: `totp` for authenticator app codes and recovery codes,
+`twilio-sdk` for text messages, and `cbmailservices` (already installed) for
+email.
+
+### Write a provider
+
+Create a singleton that implements `cblogin.interfaces.ITwoFactorProvider`:
+
+```cfc
+component implements="cblogin.interfaces.ITwoFactorProvider" singleton {
+
+    /**
+     * List the methods this user can use, best first.
+     * Return an empty array for a user who has not turned 2FA on.
+     *
+     * @user    The user who just entered a correct password.
+     * @context How the user got this far. `via` is "password".
+     */
+    array function getMethods( required any user, required struct context ) {
+        if ( !arguments.user.hasTwoFactor() ) {
+            return [];
+        }
+        return [
+            { "id": "totp", "label": "Authenticator app", "prompt": "Enter the 6-digit code from your authenticator app." },
+            { "id": "sms", "label": "Text to •••• 42", "prompt": "Enter the code we texted you.", "delivered": true },
+            { "id": "recovery", "label": "a recovery code", "prompt": "Enter one of your recovery codes.", "numeric": false }
+        ];
+    }
+
+    /**
+     * Send a fresh code. Return false when the send was refused or failed.
+     *
+     * @user     The user to send the code to.
+     * @methodId The id of one of the methods above.
+     */
+    boolean function sendCode( required any user, required string methodId ) {
+        // Check the per-user send limit, create and store a code, send it.
+        return true;
+    }
+
+    /**
+     * Check a code. Return true only when it is correct, unused, not expired,
+     * and the user is not locked out.
+     *
+     * @user     The user being verified.
+     * @methodId The id of one of the methods above.
+     * @code     The code the user typed.
+     */
+    boolean function verifyCode( required any user, required string methodId, required string code ) {
+        return false;
+    }
+}
+```
+
+Then name it in the settings:
+
+```cfc
+"cblogin": {
+    "twoFactor": {
+        "provider": "TwoFactorProvider@myapp"
+    }
+}
+```
+
+Each method is a struct with these keys:
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `id` | Required | A short name your provider recognizes. Letters, digits, `_` and `-`. |
+| `label` | The id | What the user sees when choosing a method. The page shows it as "Use (label) instead". |
+| `prompt` | A generic line | The instruction above the code box. |
+| `delivered` | `false` | `true` when the code has to be sent. The module calls `sendCode()` and shows a "Send a new code" button. |
+| `numeric` | `true` | `true` when the code is digits only. Phones show a number pad, and spaces are removed before checking. |
+
+The first method in the list is the one the user starts on. If it is a
+delivered method, its code is sent as soon as the password is accepted.
+
+### What your provider must do
+
+The module has no per-user storage, so it cannot do these for you. They are not
+optional.
+
+- **Lock a user out for a while after several wrong codes.** While locked,
+  `verifyCode()` returns false even for the right code. The module only
+  throttles by IP address, and someone who knows the password can always start
+  again. Without a per-user lockout, a 6-digit code can be guessed.
+- **Limit how many codes one user can be sent.** Without a limit, anyone who
+  knows a password can make your application send text messages without end.
+- **Make each code single use, give it an expiry, and cancel the old code when a
+  new one is sent.**
+- **Compare codes in constant time.**
+- **Mask personal details in `label` and `prompt`.** Someone who only has the
+  password can see them.
+
+Copy `ITwoFactorProviderComplianceTest` from the module's test harness into your
+own test suite. It checks the lockout and the send limit against your provider.
+
+### How it behaves
+
+- **A wrong code counts as a failed login attempt**, so the IP throttle and IP
+  block apply to guessing. A correct password that is waiting for a code does
+  not count as a failure. It leaves one audit row with the message "Password
+  accepted, two-factor code required". That row is recorded as a success so it
+  is not counted against the visitor. It does not mean anyone logged in.
+- **A provider that fails refuses the login.** If your provider cannot be
+  found, throws, or returns the wrong type, nobody can log in, including users
+  without 2FA. This is deliberate: skipping a broken provider would silently
+  turn 2FA off. To let people back in during an outage, set
+  `twoFactor.provider` to an empty string and reinitialize the application.
+- **A code that cannot be sent is not a failed login.** The page says so and the
+  user can pick another method.
+- **Remember-me skips the code.** The remember-me cookie is only saved after a
+  code is accepted, so it proves this browser already passed 2FA. The user is
+  asked again when the cookie expires or they log out. **Cookies saved before a
+  user turned 2FA on still work**, so delete that user's remember-me tokens when
+  they enroll (`rememberMeService.deleteByUserId()`).
+- **Password reset does not skip the code.** A reset never logs the user in.
+  Note that email as a user's only method is weak: whoever controls the mailbox
+  can reset the password and read the emailed code.
+- **Other ways in are yours to guard.** Code in your application that calls
+  cbAuth's `login()` directly does not pass through the code page.
+- **cbAuth events.** For a user with 2FA, cbAuth's `preAuthentication` and
+  `postAuthentication` events do not fire. `preLogin` and `postLogin` fire after
+  the code is accepted. Your user service's `isValidCredentials()` runs twice
+  on each login while a provider is set.
+- **Server-side sessions.** The pending login is kept in the same session
+  storage cbAuth uses. Do not point cbAuth at cookie storage.
+
+## Response security headers
+
+These headers are sent on every page that renders the login layout.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `securityHeaders.contentSecurityPolicy` | Empty | Value for `Content-Security-Policy`. Empty means the module sends none. |
+| `securityHeaders.frameOptions` | `SAMEORIGIN` | Value for `X-Frame-Options`. Accepts `DENY` or `SAMEORIGIN`. |
+| `securityHeaders.referrerPolicy` | `strict-origin` | Value for `Referrer-Policy`. Accepts any standard policy token. |
+
+Set a value to an empty string to stop sending that header. Do that in any
+application that already sends its own security headers, such as one using
+cbSecurity's `securityHeaders` feature:
+
+```cfc
+"cblogin": {
+    "securityHeaders": {
+        "frameOptions"   : "",
+        "referrerPolicy" : ""
+    }
+}
+```
+
+The module ships no Content-Security-Policy because only your application knows
+which script, style and frame sources its login page needs. The module serves
+all of its own scripts, styles and fonts, so its pages work under
+`default-src 'self'`. That includes the color-mode boot script, which is a file
+served by the module and needs only `script-src 'self'` (no inline script and no
+nonce). Add `style-src 'unsafe-inline'` when `styling.accent` is set, because
+the accent colors are printed in an inline `<style data-login-accent>` tag.
+Without it the page still works and keeps the default accent. Also add
+whatever your human verifier's provider needs (usually a `script-src` and a
+`frame-src` entry). A theme provider's `headMarkup` may need more sources, and
+those are yours to add.
+
+## Remember-me
+
+Remember-me is optional and requires the separate `rememberMe` module:
+
+```bash
+box install rememberMe
+```
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `rememberMe.enabled` | `false` | Shows the checkbox and remembers selected users. |
+| `rememberMe.label` | `Remember Me` | Checkbox label. |
+| `rememberMeService` | Empty | WireBox name of the remember-me service. |
+
+Configure both modules:
+
+```cfc
+moduleSettings = {
+    "rememberMe": {
+        "userServiceClass": "UserService",
+        "tokenEncryptKey": "${REMEMBER_ME_KEY}",
+        "days": 30
+    },
+    "cblogin": {
+        "rememberMeService": "rememberMeService@rememberMe",
+        "rememberMe": {
+            "enabled": true,
+            "label": "Remember Me"
+        }
+    }
+};
+```
+
+Keep the encryption key in an environment variable or another secret store.
+Remembered users are recalled before host security firewalls run.
+
+### Failure behavior
+
+Remember-me failures do not stop login, logout, or page requests. Users must log
+in manually while the service is down. The module logs each error under the
+`models.LoginService` category.
+
+An invalid or expired token is removed. A storage error or missing service
+registration in WireBox leaves the cookie in place. This lets the module try
+recall again after the service recovers.
+
+## Themes and branding
+
+Out of the box, the login pages use the [Nocturne UI kit](https://github.com/homestar9/nocturne-ui)
+with Inter and JetBrains Mono fonts. The module ships one stylesheet for this look
+and builds it with the class prefix `login` and the token prefix `ntn`.
+
+You have three ways to change the look. Pick the lightest one that works:
+
+1. **Settings.** Pick a color mode, a palette or a brand color (this section).
+2. **Your own CSS.** Override the kit's `--ntn-*` tokens in
+   `styling.additionalStylesheet`.
+3. **A theme provider.** If your application already uses Nocturne, let your own
+   code hand the login pages its prefix and stylesheets. See
+   [Use your application's theme](#use-your-applications-theme).
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `styling.theme` | `auto` | Color mode: `auto`, `light`, `dark` or `unstyled`. |
+| `styling.palette` | Empty | A bundled accent palette: `amber`, `emerald`, `mono` or `synthwave`. Empty keeps the kit's violet. |
+| `styling.accent` | Empty | A brand color as `#rgb`, `#rrggbb` or `oklch(L C H)`. Wins over `palette`. |
+| `styling.additionalStylesheet` | Empty | Loads a host stylesheet after the module CSS. |
+| `styling.logo` | Empty | Displays a host logo above the form. |
+| `styling.showBadge` | `false` | Shows the `Secured by ColdBox Auth` badge. |
+| `themeProvider` | Empty | WireBox name of an `ILoginThemeProvider`. See below. |
+
+The simplest branding configuration is:
+
+```cfc
+"cblogin": {
+    "styling": {
+        "theme": "auto",
+        "accent": "#6f42c1",
+        "logo": "/includes/images/logo.svg"
+    }
+}
+```
+
+### Color mode
+
+| `styling.theme` | Appearance |
+| --- | --- |
+| `auto` | Follows the visitor's operating system and changes live when they switch. A visitor with JavaScript turned off gets light. |
+| `light` | Always light. |
+| `dark` | Always dark. |
+| `unstyled` | The module sends no CSS at all. Your application supplies all of it. |
+
+An unknown value falls back to `auto` and logs one warning.
+
+These 2.x values still work, and each logs one warning:
+
+| Old value | Now means |
+| --- | --- |
+| `simpleAuto`, `simpleLight`, `simpleDark` | `auto`, `light`, `dark` |
+| `none` | `auto`. The `--login-*` tokens that `none` relied on are gone. Restyle with `additionalStylesheet` and the `--ntn-*` tokens, or use `unstyled`. |
+
+### Palette and accent
+
+`styling.palette` swaps the kit's violet accent for one of its bundled palettes.
+The module checks the name against the palettes that were actually built into
+its Vite manifest. An unknown name is ignored and logs a warning.
+
+`styling.accent` is the one-line brand shortcut:
+
+```cfc
+"styling": { "accent": "#0b7285" }
+// or
+"styling": { "accent": "oklch(0.62 0.17 250)" }
+```
+
+The server turns your color into the kit's whole accent ramp, picks text that is
+readable on top of it (it checks WCAG contrast), and prints the result in an
+inline `<style data-login-accent>` tag. Your string is never copied into the
+page, only the computed colors.
+
+Things to know:
+
+- Only `#rgb`, `#rrggbb` and `oklch(L C H)` are accepted. Other syntaxes such as
+  `rgb()`, `hsl()` and named colors are ignored with a warning. (2.x accepted
+  them.)
+- The inline style needs `style-src 'unsafe-inline'` in your Content Security
+  Policy. Without it the page still works and keeps the default accent.
+- `accent` wins over `palette` when both are set.
+
+### What loads, in order
+
+The login layout puts these in `<head>`, and later items win over earlier ones:
+
+1. **The color-mode boot script** (`includes/boot/mode-boot.js`). A small
+   blocking script served by the module. It sets light or dark before the first
+   paint so the page never flashes the wrong mode. It needs only
+   `script-src 'self'`.
+2. The Vite dev-client (development only).
+3. The kit and module stylesheet (skipped for `unstyled`).
+4. The palette stylesheet, when `styling.palette` is set.
+5. The inline accent style, when `styling.accent` is set.
+6. `styling.additionalStylesheet`.
+7. Stylesheets that handlers queued in `prc.styles`.
+8. Output from the `onLoginLayoutHead` interception point. This stays last.
+9. The human verifier's head markup.
+
+Under a theme provider, the kit, palette and accent are replaced by the
+provider's own markup. See below.
+
+### Restyle with your own CSS
+
+Point `styling.additionalStylesheet` at a file that overrides the kit's
+`--ntn-*` custom properties. The kit sets its dark values on `:root` and its
+light values on `[data-theme="light"]`, so scope a color override to the mode
+you mean:
+
+```css
+[data-theme="light"] {
+    --ntn-bg-app: #f5f4ff;
+    --ntn-text-primary: #211f2b;
+}
+
+[data-theme="dark"] {
+    --ntn-bg-app: #14121c;
+}
+```
+
+Values that do not change with the mode, such as fonts and radii, can go on
+`:root`. The full list of tokens is in the kit's `dist/tokens.css`
+(`node_modules/@homestar9/nocturne-ui/dist/tokens.css` in the module's
+repository).
+
+For a plain brand color, prefer `styling.accent`. It builds the whole ramp and
+the readable text color for you.
+
+#### If you used the 2.x `--login-*` properties
+
+All `--login-*` custom properties are gone. These are the nearest replacements:
+
+| Old property | Nearest replacement |
+| --- | --- |
+| `--login-accent` | `--ntn-accent-600`. Better: set `styling.accent`. |
+| `--login-accent-ink` | `--ntn-accent-fg` |
+| `--login-bg` | `--ntn-bg-app` |
+| `--login-fg` | `--ntn-text-primary` |
+| `--login-muted` | `--ntn-text-muted` |
+| `--login-card-bg` | `--ntn-surface-1` |
+| `--login-input-bg`, `--login-input-fg` | `--ntn-surface-2`, `--ntn-text-primary` |
+| `--login-input-border` | `--ntn-border-default` |
+| `--login-error`, `--login-success`, `--login-warning` | `--ntn-danger-500`, `--ntn-success-500`, `--ntn-warning-500` |
+| `--login-accent-ring`, `--login-error-ring` | `--ntn-ring-focus` (fields), `--ntn-focus-outline` (other controls) |
+| `--login-font-sans`, `--login-font-mono` | `--ntn-font-sans`, `--ntn-font-mono` |
+
+The names are not one to one. Check the result in both color modes.
+
+### Change the fonts
+
+The module ships Inter for interface text and JetBrains Mono for code-style text.
+Both are served by the module itself, so no request goes to Google or any other
+third party.
+
+Change either one with a custom property in your `additionalStylesheet`:
+
+```css
+:root {
+    --ntn-font-sans: "Source Sans 3", system-ui, sans-serif;
+    --ntn-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+```
+
+Overriding a font costs nothing. A browser downloads a font file only when
+something on the page is rendered in it, so the shipped fonts are never
+requested once your own font takes over. With `unstyled`, the module ships no
+CSS, so there is nothing to override.
+
+### Browser support
+
+The kit uses `:has()`, `color-mix()` and `oklch()`. All current versions of
+Chrome, Edge, Firefox and Safari support them. Older browsers may show a
+partly styled page.
+
+### Color-mode attributes on `<html>`
+
+The layout prints these attributes so the boot script and your own CSS can read
+them:
+
+| Attribute | Meaning |
+| --- | --- |
+| `data-theme` | The current mode. The server always prints `light` or `dark`, never `auto`. |
+| `data-theme-name` | The theme's name (`login` standalone). |
+| `data-theme-modes` | Supported modes, such as `light dark`. |
+| `data-theme-default` | `auto`, `light` or `dark`: the mode used before a visitor chooses. |
+| `data-theme-user` | `on` when a saved visitor choice applies, otherwise `off`. |
+| `data-mode-key` | The `localStorage` key holding that choice. Empty means none. |
+| `data-mode-legacy-key` | An older key the boot script migrates once. |
+| `data-theme-prefix` | The class prefix (`login` standalone). |
+
+Bootstrap's `data-bs-theme` is gone.
+
+### Use your application's theme
+
+If your application already uses Nocturne under its own class prefix, the login
+pages can match it exactly. Write a component that implements
+`cblogin.interfaces.ILoginThemeProvider` and name it in the top-level
+`themeProvider` setting:
+
+```cfc
+"cblogin": {
+    "themeProvider": "AppLoginTheme@myApp"
+}
+```
+
+```cfc
+component singleton implements="cblogin.interfaces.ILoginThemeProvider" {
+
+    struct function getLoginTheme( required any event ) {
+        return {
+            "prefix"         : "app",
+            "name"           : "app",
+            "modes"          : "dark light",
+            "modeStorageKey" : "app-mode",
+            "allowUserMode"  : true,
+            "headMarkup"     : '<link rel="stylesheet" href="/includes/app.css">'
+        };
+    }
+
+}
+```
+
+The module calls `getLoginTheme()` once per request. Every key is optional
+except `prefix`. The module checks each value and ignores keys it does not know.
+
+| Key | Meaning |
+| --- | --- |
+| `prefix` | **Required.** The class prefix your CSS uses. Lowercase letters and digits, starting with a letter (`^[a-z][a-z0-9]*$`). |
+| `name` | Printed as `<html data-theme-name>`. Your CSS can scope rules on it. Default: the prefix. |
+| `modes` | Supported color modes, first one preferred: `"dark light"`, `"light dark"`, `"dark"` or `"light"`. Default `"light dark"`. |
+| `defaultMode` | `auto`, `light` or `dark`: the mode before the visitor chooses. Default `auto`. |
+| `initialMode` | The mode the server prints in `data-theme` (`light` or `dark`, one of `modes`). The boot script corrects it before paint. Default: the first of `modes`. |
+| `allowUserMode` | Whether a choice saved in `localStorage` applies. Default `false`. |
+| `modeStorageKey` | The `localStorage` key for that choice, such as `app-mode`. Default: none. |
+| `legacyModeKey` | An older key the boot script migrates once. |
+| `headMarkup` | **Trusted raw HTML** printed in `<head>` after the module CSS: your stylesheets, palette, skin and accent. It is printed as is, so build it only from your own code, never from user input. |
+| `htmlAttributes` | A struct of extra `<html>` attributes. Names must look like `data-something` and values must be simple. `data-theme*`, `data-mode-*` and `data-login-*` are reserved. |
+| `logo` | Logo URL for the brand area. Default: `styling.logo`. |
+| `shipModuleCss` | `false` skips the module's own small stylesheet. Default `true`. |
+
+What changes under a provider:
+
+- The module ships `login.scss` only: its own page frame, brand and badge
+  blocks. These read the kit's `--ntn-*` tokens with fallbacks. Your
+  `headMarkup` follows it.
+- The module ships no kit, palette or accent of its own. `styling.palette` and
+  `styling.accent` have no effect.
+- `styling.theme = "unstyled"` drops the module CSS, but your `headMarkup` is
+  still printed, because it is your own choice.
+- `styling.additionalStylesheet` still loads after `headMarkup`.
+
+A broken provider never locks anyone out. If the component cannot be resolved,
+throws, returns something other than a struct, or returns no valid `prefix`, the
+module logs the problem once and renders the standalone look. An empty struct
+also means "use the standalone look for this request".
+
+To check your provider, copy
+`test-harness/tests/specs/unit/interfaces/ILoginThemeProviderComplianceTest.cfc`
+into your own test suite and override `getSubject()` to return your component.
+The module's own tests use `MockThemeProvider@cblogin` as the example subject.
+
+### Purge your own kit CSS
+
+Skip this if you do not purge CSS. If your build removes unused CSS from your
+own copy of the Nocturne kit, it will also remove the classes the login pages
+need, because it cannot see them. The login templates are not scannable from an
+installed package (no `resources/` folder, and the JavaScript is minified).
+
+Feed it the class manifest the module ships instead:
+`includes/purge/login-classes.json`. It lists the kit classes the login pages
+use, the runtime attributes and the safelist entries. With PurgeCSS and the
+prefix `app`:
+
+```js
+// vite.config.js (or wherever you build your PurgeCSS options)
+import fs from "node:fs";
+
+const login = JSON.parse(
+    fs.readFileSync("modules/cblogin/includes/purge/login-classes.json", "utf8")
+);
+
+// Merge these into the options you pass to @fullhuman/postcss-purgecss
+// (or to new PurgeCSS().purge()).
+const purgeOptions = {
+    content: [
+        // ...your own templates...
+        {
+            raw: login.kitClasses.map((c) => "app-" + c).join(" "),
+            extension: "html"
+        }
+    ],
+    dynamicAttributes: [...login.attributes /* , ...your own */],
+    safelist: { standard: login.safelist /* [":has", ":not", ":autofill", ":-webkit-autofill"] */ }
+};
+```
+
+Two warnings:
+
+- Keep every safelist entry. Without `:has` and `:not`, PurgeCSS drops the
+  kit's button hover and invalid-field rules. Without `:autofill` and
+  `:-webkit-autofill`, it drops the rule that keeps autofilled inputs clear,
+  and Chrome paints its autofill colour as a small box inside the field.
+- Never purge palette files with `variables: true`. The checkbox tick reads
+  `--ntn-check-mark-ink`, which nothing in the bundle reads, so PurgeCSS would
+  remove it.
+
+### Login forms inside host pages
+
+`handlers/Widgets.cfc` can render the login form inside one of your own pages.
+That page must load the kit CSS itself (or the module's built `standalone.scss`
+stylesheet). The form's JavaScript assumes the prefix `login` unless
+`<html data-theme-prefix="...">` says otherwise, so set that attribute if your
+page uses another prefix.
+
+## View overrides
+
+Use the lightest customization that solves the problem.
+
+### Shadow a module view
+
+Place a same-named view under your host application's
+`views/modules/cblogin/` folder:
+
+```text
+views/modules/cblogin/main/_form.cfm
+views/modules/cblogin/errors/onMissingPage.cfm
+```
+
+This is the easiest way to replace a shipped view. A plain
+`views/main/_form.cfm` does not shadow the module's own copy.
+
+### Write markup for the kit
+
+The shipped views use Nocturne kit blocks, and they write each class with the
+active prefix. Start your view with the prefix and use it in every kit class:
+
+```cfm
+<cfset p = prc.theme.prefix>
+
+<div class="#p#-card">
+    <div class="#p#-field">
+        <label class="#p#-field__label" for="username">Email</label>
+        <span class="#p#-field__control">
+            <input type="email" id="username" name="username" placeholder=" ">
+        </span>
+    </div>
+    <button type="submit" class="#p#-btn #p#-btn--primary">Log In</button>
+</div>
+```
+
+Standalone, `#p#-card` becomes `login-card`. Under a theme provider with the
+prefix `app`, it becomes `app-card`. The module's own blocks (page frame, brand,
+messages) are always named `login-*`. The kit's class reference is
+`node_modules/@homestar9/nocturne-ui/skill/components.md` in the module's
+repository.
+
+Keep these in mind:
+
+- Logout must stay a POST form. A link sends a GET and gets a 405.
+- The shipped CSS is trimmed to the kit classes the shipped views use. If your
+  override uses a kit block the shipped views do not, such as a table or a
+  badge, the standalone build has no CSS for it. Load that CSS yourself through
+  `styling.additionalStylesheet`.
+
+### Remap a view
+
+Point a view key at another module-relative view:
+
+```cfc
+"cblogin": {
+    "views": {
+        "mainForm": "account/customLoginForm",
+        "emailReset": "account/emails/passwordReset"
+    }
+}
+```
+
+Available keys and defaults:
+
+| Key | Default |
+| --- | --- |
+| `views.layout` | `main` |
+| `views.mainIndex` | `main/index` |
+| `views.mainForm` | `main/_form` |
+| `views.mainAlready` | `main/_already` |
+| `views.resetIndex` | `reset/index` |
+| `views.resetForm` | `reset/_form` |
+| `views.updateIndex` | `update/index` |
+| `views.twoFactorIndex` | `twofactor/index` |
+| `views.errorsOnBlockedRequest` | `errors/onBlockedRequest` |
+| `views.errorsOnMissingPage` | `errors/onMissingPage` |
+| `views.emailReset` | `emails/passwordReset` |
+| `views.emailUpdated` | `emails/passwordUpdated` |
+
+An unknown key passed to the module's view lookup throws
+`login.UnknownViewConfigKey`.
+
+## Audit schema reference
+
+The module ships no audit backend, so it creates no tables. The qb reference
+implementation in
+[Provide an audit service](../readme.md#4-provide-an-audit-service) expects
+the two tables below. A custom audit service owns its own storage and can
+ignore this section.
+
+### `loginAttempt`
+
+| Column | Details |
+| --- | --- |
+| `id` | Auto-incrementing primary key |
+| `createdDate` | Timestamp |
+| `modifiedDate` | Timestamp |
+| `ipAddress` | String, length 50 |
+| `username` | String, length 255 |
+| `success` | Boolean, default false |
+| `event` | Nullable string, length 100 |
+| `message` | Nullable string, length 1000 |
+
+The table has separate indexes on `username` and `ipAddress`.
+
+### `blockedIp`
+
+| Column | Details |
+| --- | --- |
+| `id` | Auto-incrementing primary key |
+| `createdDate` | Timestamp |
+| `modifiedDate` | Timestamp |
+| `unblockDate` | Timestamp |
+| `ipAddress` | String, length 50 |
+
+The table has an index on `ipAddress`.
+
+To store audit data in a database other than the application default, pass
+`options = { "datasource": "yourDatasource" }` to each qb call in your
+implementation.
+
+## Interception points
+
+The module announces six events. Listen for any of them in your own interceptor.
+
+| Name | When it fires | Data | Typical use |
+| --- | --- | --- | --- |
+| `onLoginSecurityCheck` | Before every login, reset and update page | `{}` | Add your own request gates, such as a geo block or maintenance mode. |
+| `onLoginAttempt` | After every login submit, and after every wrong two-factor code | `{ username, success, message }` | Notify on suspicious activity. |
+| `onPasswordResetAttempt` | After every reset request, including one that failed validation or the human check. `success` is always `false`, so reset emails are throttled like failed logins | `{ emailAddress, success, message }` | Audit, or rate-limit by email address. |
+| `onPasswordUpdateAttempt` | After a reset-key failure or a successful password update | `{ emailAddress, success, message }` | Audit, or force a fresh two-factor enrolment. |
+| `onLogOut` | When a visitor logs out | `{ username, success, message }` | Clean up session-scoped state. |
+| `onLoginLayoutHead` | Inside `<head>` of the login layout, after every module stylesheet | `{}` | Add meta tags, analytics or inline style overrides. |
+
+The event data never contains a reset key or reset link.
+
+## Use the login layout from another module
+
+Another module can render its own event under the login layout, for example
+email-verification screens that should look like the login page. Call
+`LoginService.applyLayout( event, prc )` instead of copying the layout. Check
+that the method exists first, so an older install falls back gracefully:
+
+```cfc
+// In your handler
+if ( wirebox.containsInstance( "LoginService@cblogin" )
+     && structKeyExists( wirebox.getInstance( "LoginService@cblogin" ), "applyLayout" ) ) {
+    wirebox.getInstance( "LoginService@cblogin" ).applyLayout( event, prc );
+} else {
+    event.setLayout( "Main" ); // your own layout
+}
+```
+
+`applyLayout()` sets the layout, asks your theme provider (if any), publishes
+`prc.settings`, `prc.theme` and `prc.securityHeaders`, sends the security
+headers, and sets up `prc.scripts` and `prc.styles`. Write your view with the
+kit markup and `p = prc.theme.prefix` (see "Write markup for the kit").
+
+A plain `event.setLayout( "cblogin" )` does not work from another module.
+`setLayout()` looks inside the calling module, and the login layout file is
+named `Main.cfm`.
+
+## Error and asset settings
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `errors.onInvalidRoute` | `cblogin:errors.notFound` | Host-facing setting for invalid-route handling. |
+| `mixr.driver` | `vite` | Asset driver used by the login layout. |
+| `mixr.manifestPath` | `/includes/vite-manifest.json` | Production Vite manifest. |
+| `mixr.buildPath` | `/includes` | Compiled asset root. |
+| `mixr.hotFilePath` | `/includes/hot` | Vite development-server marker. |
+| `mixr.devMode` | `ENVIRONMENT == development` | Enables Vite development behavior. |
+
+Most host applications should not override the Mixr settings. The published
+package already includes production assets and its Vite manifest.

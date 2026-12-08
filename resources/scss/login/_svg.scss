@@ -1,0 +1,33 @@
+// Sizes the module's inline SVG icons (the shield, the lock, the eye toggle).
+//
+// The kit sizes icons only when they are `<i>` elements (Font Awesome) inside one of
+// its blocks, for example `.login-field__action i`. The module draws inline <svg>
+// instead, so it sizes them itself. The rule is on the SVG's own module class, not on
+// a kit selector such as `.login-field__action svg`, because under a theme provider
+// the kit classes carry the host's prefix (`cms-field__action`) and that rule would
+// never match.
+//
+// Named `svg`, not `icon`: the kit already has a standalone `icon` block, and in the
+// standalone build both share the `login-` prefix.
+
+.login-svg {
+    display: block;
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+
+    &--xs {
+        width: 12px;
+        height: 12px;
+    }
+
+    &--sm {
+        width: 14px;
+        height: 14px;
+    }
+
+    &--lg {
+        width: 24px;
+        height: 24px;
+    }
+}

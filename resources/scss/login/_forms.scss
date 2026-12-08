@@ -1,0 +1,39 @@
+// Pieces inside the card that the kit has no block for.
+//
+// login-messages: the flash message slot between the card head and body
+// (views/shared/messages.cfm). The alert inside is the kit's #p#-alert.
+//
+// login-buttons: the stack of actions at the end of a form. The buttons are kit
+// buttons (#p#-btn … #p#-btn--block); this only spaces them.
+//
+// login-captcha-wrapper: holds the human verifier's widget. reCAPTCHA v2 renders a
+// fixed 304px iframe, wider than the card body on a 320px phone. Below that width
+// the widget is scaled down to fit instead of overflowing the card. hCaptcha and
+// Turnstile are narrower and never hit the query.
+
+.login-messages {
+    padding: var(--ntn-space-4, 16px) var(--ntn-space-5, 20px) 0;
+}
+
+.login-buttons {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ntn-space-2, 8px);
+    margin-top: var(--ntn-space-5, 20px);
+}
+
+.login-captcha-wrapper {
+    container-type: inline-size;
+    display: flex;
+    justify-content: center;
+    margin-top: var(--ntn-space-4, 16px);
+
+    @container (max-width: 303px) {
+        > * {
+            transform: scale(0.8);
+            transform-origin: center top;
+            // Give back the height the scale removed (78px tall widget * 0.2).
+            margin-bottom: -16px;
+        }
+    }
+}

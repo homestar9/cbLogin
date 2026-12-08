@@ -1,0 +1,19 @@
+// The module's own blocks: the page frame and the few pieces the kit has no block for.
+//
+// Every class here starts with `login-` in every mode. Kit blocks (card, field, btn,
+// alert, progress, check) are written `#p#-…` in the views and take the active
+// prefix: `login-` standalone, the host's prefix under a theme provider. Because the
+// standalone build gives both the same prefix, a module block must never reuse a kit
+// block name (see node_modules/@homestar9/nocturne-ui/skill/components.md).
+//
+// The rules read only semantic --ntn-* tokens, each with a plain fallback, so the
+// frame still lays out under a provider whose CSS is not Nocturne. No raw theme
+// colours, no [data-theme] selectors: light and dark come from the tokens.
+//
+// Fonts are not here: standalone.scss adds them, and a provider brings its own.
+
+@use "shell";
+@use "brand";
+@use "meta";
+@use "forms";
+@use "svg";

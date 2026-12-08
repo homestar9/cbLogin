@@ -1,0 +1,19 @@
+/**
+ * standalone.scss
+ *
+ * The one stylesheet a standalone install ships: the Nocturne kit (class prefix
+ * "login", tokens "--ntn-*"), its fonts, then the module's own blocks. PurgeCSS
+ * trims it to the rules the login screens use (vite.config.js).
+ *
+ * The kit is the generated copy in resources/kits/nocturne/ (vite.config.js
+ * viteBuildKits). `nocturne.nofonts.css` is the kit without its Google Fonts
+ * @import; login/fonts serves the same faces from the module instead.
+ *
+ * A palette (resources/kits/nocturne/themes/<name>.css) and the accent load after
+ * this file as their own tags, so they override the kit's default violet.
+ */
+
+@use "../kits/nocturne/nocturne.nofonts";
+@use "login/fonts";
+// "login/index", not "login": the bare name would also match login.scss beside it.
+@use "login/index";

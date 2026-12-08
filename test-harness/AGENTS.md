@@ -1,0 +1,16 @@
+# AGENTS.md: test-harness/
+
+Extends the root [AGENTS.md](../AGENTS.md). A ColdBox 8 app whose only job is to run the module. Spec-writing rules are in `tests/AGENTS.md`.
+
+- The server aliases `/moduleroot/cblogin` to the repo root, and `config/Coldbox.cfc` registers the module from it (`invocationPath = "moduleroot"`). Keep that alias; never install a copy.
+- `Application.cfc` finds the module path from the folder name, so the repo must be cloned into a folder named `cbLogin`.
+- `config/Coldbox.cfc`'s `afterAspectsLoad` calls `controller.getRenderer().loadApplicationHelpers( force = true )` after registering the module. Keep it: the module registers after the Renderer has loaded its helpers, so without it `mixr()` is undefined in views and layouts. Real hosts do not need it.
+- The remember-me key comes from `REMEMBER_ME_KEY` in `.env`. Never commit a key.
+- `modules/` is gitignored and wiped by `box install`. Never patch a dependency there.
+- `qb` and `cbsecurity` are declared in this folder's `box.json` only. `models/QbLoginAuditService.cfc` is the harness audit service and the reference code the README publishes; keep the two in step. `migrations/` holds its `loginAttempt` and `blockedIp` tables.
+- cbsecurity's `SecurityHeaders` interceptor replaces the module's `X-Frame-Options` and `Referrer-Policy` at `postProcess`. Integration specs therefore assert the header shape (one per name, no CSP), and unit specs pin the module's own values.
+- `/main/browserResetKey` (loopback only) creates a real reset key for the browser specs; `?clear=1` removes it.
+
+## Browser specs (`browser/`)
+
+They run with no transaction, so every write commits. Submit only correct passwords and 2FA codes from them: a failure counts against 127.0.0.1 for 30 minutes and breaks `MainTest`'s throttling specs. Run them against a fresh `npm run build`. `LOGIN_BASE_URL` overrides the default server.

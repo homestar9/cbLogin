@@ -1,0 +1,35 @@
+<cfscript>
+param args.dualForm = true; // whether we show password reset and login on the same form
+</cfscript>
+<cfoutput>
+
+    <cfif auth().isLoggedIn()>
+        #view( prc.viewConfig.mainAlready )#
+    <cfelse>
+
+        <!--- With dualForm, both forms render and components/panelSwap.js swaps between
+              them with the `hidden` attribute. Without JavaScript the reset panel stays
+              hidden and the reset link goes to its own page. --->
+        <div class="login-forms" id="login-login-panel" data-login-panel>
+            #view(
+                view = prc.viewConfig.mainForm,
+                args = {
+                    "dualForm": args.dualForm
+                }
+            )#
+        </div>
+
+        <cfif args.dualForm>
+            <div class="login-forms" id="login-reset-panel" data-login-panel hidden>
+                #view(
+                    view = prc.viewConfig.resetForm,
+                    args = {
+                        "dualForm": args.dualForm
+                    }
+                )#
+            </div>
+        </cfif>
+
+    </cfif>
+
+</cfoutput>

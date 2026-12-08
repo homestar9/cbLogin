@@ -1,0 +1,91 @@
+# AGENTS.md: models/
+
+Rules for `LoginService.cfc` and `AccentPalette.cfc`. Extends the root [AGENTS.md](../AGENTS.md). `LoginService` is a WireBox singleton, so reinit (`?fwreinit=1`) after editing it, before trusting an integration spec.
+
+## Redirect target: `resolveRedirectTarget( target, allowedHosts, fallback )`
+
+It returns the destination to use, not a boolean, so the string that was checked and the string that gets used can never drift apart. `Main.resolveTarget()` calls it once per request and stores the result in `rc.target`. `isSafeRedirectTarget()` is a thin wrapper kept for compatibility. Add no new callers.
+
+The result is a path wherever possible. The authority never comes from user input.
+
+| Input | Output |
+| --- | --- |
+| `/admin/pages/` | unchanged (backslashes become `/`) |
+| `./admin/pages/` | `/admin/pages/` (`normalizeRedirectTarget()`) |
+| `https://<this host>/admin/?x=1` | `/admin/?x=1` (`pathFromUrl()`) |
+| `dashboard.index` | unchanged (an internal event) |
+| a URL on a host in `relocate.allowedRedirectHosts` | the full URL |
+| anything else | `fallback`, logged at warn with the reason |
+
+A spec pins each defense below. Keep all of them:
+
+- Refuse control characters anywhere in the string. Browsers strip tab, CR and LF before parsing, so `/<tab>/evil.com` arrives as `//evil.com`. `trim()` does not catch a mid-string one.
+- `pathFromUrl()` collapses leading slashes, so `https://<this host>//evil.com` cannot come back as a protocol-relative path.
+- Compare hosts with `java.net.URL.getHost()`, which sees through `http://<this host>@evil.com/`.
+- Reject protocol-relative input (`//...`) and `../` outright; never repair them.
+- Log every rejection at warn through `rejectRedirectTarget()`. A missing target is not a rejection and stays quiet.
+- Run the path-shape checks before `isValid( "url", ... )`, here and in `udf/parseRelocation.cfm`. Engines disagree on whether `/admin/` is a URL.
+- `normalizeRedirectTarget()` anchors `./x` at the site root because the browser resolves a relative `Location` against `/login/`. It is idempotent.
+
+`resolveContinueUrl()` drives the already-logged-in panel's button. It returns `""` (hide the button) when the destination is the login page itself: the module entry event, `cblogin:main.index`, the entry-point URI, or a same-host URL to it.
+
+## Email links: `buildEmailLink()`
+
+ColdBox builds absolute links from `X-Forwarded-Host` or `CGI.HTTP_HOST`, and a client can forge both. When `email.linkBaseUrl` is set, `buildEmailLink()` keeps `buildLink()`'s path, so an app mapping survives, and swaps in that trusted origin.
+
+- `buildLink()`'s `baseURL` argument is ignored by ColdBox. Passing it is not a substitute.
+- An invalid `linkBaseUrl` throws `login.InvalidLinkBaseUrl`. Never fall back to the request host.
+- Never put the reset link or key in `onPasswordResetAttempt` data. Every listener and audit backend would receive a live key.
+
+## Client IP: `getIpAddress()` and `resolveClientIp()`
+
+The interceptor and the audit service both call `getIpAddress()`, so throttling and audit use the same value. Proxy headers count only when `security.trustUpstream` is true (default false). `resolveClientIp()` takes the RIGHTMOST entry of `security.upstreamIpHeader`. Proxies append, so the leftmost entry is whatever the client typed. Never use `listFirst()`.
+
+## Security headers: `resolveSecurityHeaders()`
+
+Pure and validating, shaped like `resolveTheme()`. `applyLayout()` publishes the result as `prc.securityHeaders` and sends it through `emitSecurityHeaders()`.
+
+- Emit from `applyLayout()`, never from a view. A host can replace the layout. `applyLayout()` runs from `BaseHandler.aroundHandler` before the action, and `Errors` extends `BaseHandler`, so the 403 and 404 pages get the headers too.
+- Call `event.setHTTPHeader( name = ..., value = ... )` with named arguments. It replaces an existing header (`cfheader` appends), and a positional call sets a status code instead.
+- `securityHeaders.contentSecurityPolicy` defaults to `""`. A policy covers the whole page and depends on the host's verifier, so it is the host's.
+
+## Theme: `resolveTheme( styling, providerTheme )`
+
+The only place that validates `theme` and `palette` and shapes `prc.theme`. Its keys are listed in the method's javadoc. `applyLayout()` calls it once per request, after `fetchProviderTheme()`.
+
+- Deprecated values map to current ones and log once through `warnOnce()`. Theme settings resolve on every request, so a plain `logger.warn` would flood the log.
+- `palette` is checked against the built Vite manifest (`getPaletteNames()`), not a hard-coded list, so a kit upgrade cannot turn a setting into `EntryNotFound`. `violet` is the kit default and has no file.
+- `initialMode` is always `light` or `dark`. The kit renders a bare `data-theme="auto"` as dark.
+- `accent` goes through `AccentPalette.cfc`, which outputs computed hex only, so the host's string never reaches the page. It is a port of the CaffeineCMS original. Keep the two in step.
+
+Theme provider (`settings.themeProvider`, `ILoginThemeProvider`):
+
+- `fetchProviderTheme()` soft-fails. A provider that cannot be resolved, throws or returns a non-struct is logged once and the page renders standalone. A broken provider must never lock users out of the login page.
+- The answer is memoised in `prc._loginProviderTheme`, because `Widgets` calls `runEvent` and `applyLayout()` can run twice in one request.
+- `mergeProviderTheme()` validates every value. Without a valid `prefix` (`^[a-z][a-z0-9]*$`) the provider is ignored entirely. `htmlAttributes` keys must be `data-*`; `data-theme*`, `data-mode-*` and `data-login-*` are reserved for the module.
+
+## `applyLayout( event, prc )` is a public seam
+
+Other modules call it to render their own events under the login layout (recipe in `docs/configuration.md`). Keep its signature stable. It sets the layout, resolves the theme, publishes `prc.settings`, `prc.theme` and `prc.securityHeaders`, sends the headers, and params `prc.scripts` and `prc.styles`.
+
+## Two-factor internals
+
+The module owns the step between "password accepted" and "logged in". The host's `ITwoFactorProvider` owns codes, delivery, storage and enrolment. Host-facing behavior is in `docs/configuration.md` ("Two-factor authentication").
+
+- `challengeIfTwoFactorRequired()` runs BEFORE cbAuth's `authenticate()`, and only when a provider is set. Never call cbAuth's `authenticate()` for a user who still owes a code: it ends in `login()`, so a parallel request would be authenticated and `postLogin` would fire.
+- A broken provider FAILS CLOSED (`twoFactorUnavailable`). Treating an error as "no methods" silently turns 2FA off. One malformed method also refuses the login.
+- The pending login lives in `SessionStorage@cbauth` under `PENDING_TWO_FACTOR_KEY`: `{ userId, via, expiresAt, methodId, rememberMe, target, sendFailed }`. Simple values only, with the expiry in epoch seconds, so any storage backend keeps it.
+- Keep no attempt or send counters. A session counter resets when the password is posted again. Per-user lockout and send caps are provider duties, checked by `ITwoFactorProviderComplianceTest`.
+- Reload the pending user with `getUserService().retrieveUserById()`. `getUserById()` declares a numeric id and throws on BoxLang for string ids.
+
+`completeLogin( user, context )` is the single login ending for every new way in (passkeys, SSO). Each new way in gets its own handler, routes, `settings.<feature>.provider`, mock and compliance spec, and finishes here with its own `via` value. `ITwoFactorProvider.getMethods()` receives `via`, so a host can skip the second step for a way in that already had one. `completeLogin()` does not announce or relocate; the handler does. The password path for users without 2FA deliberately does not go through it.
+
+## Remember-me: `attemptRememberMeRecall()`
+
+- Check `canAuthenticate()` BEFORE `auth.login()`. On a denial, forget the token (otherwise every request retries it and stacks IP failures) and record a failed attempt.
+- Recall asks for no 2FA code. `completeLogin()` saves the cookie only after a code, so the cookie acts as the trusted device.
+- A missing or failing rememberMe service is a soft failure: log and return. Invalid tokens are removed; other errors leave the cookie in place.
+
+## Audit service
+
+`getAuditService()` throws `login.MissingAuditService` lazily, on the first login request, never at boot. Keep it that way, and ship no default backend.

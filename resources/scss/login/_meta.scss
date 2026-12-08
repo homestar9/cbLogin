@@ -1,0 +1,21 @@
+// The optional "Secured by ColdBox Auth" line under the card (settings.styling.showBadge).
+//
+// Named `meta`, not `badge`: the kit already has a `badge` block, and in the
+// standalone build the kit and the module share the `login-` prefix. A module block
+// must never reuse a kit block name.
+//
+//   <div class="login-meta" aria-hidden="true">
+//     <svg class="login-svg login-svg--xs">…</svg><span>Secured by ColdBox Auth</span>
+//   </div>
+
+.login-meta {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--ntn-space-2, 8px);
+    font-family: var(--ntn-font-mono, ui-monospace, monospace);
+    font-size: var(--ntn-font-size-2xs, 11px);
+    letter-spacing: var(--ntn-tracking-caps, 0.08em);
+    text-transform: uppercase;
+    color: var(--ntn-text-muted, #8a8f98);
+}

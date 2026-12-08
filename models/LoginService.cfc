@@ -1,0 +1,1971 @@
+component 
+    hint="I am the login service"
+    singleton
+{
+
+    property name="mailService" inject="mailService@cbmailservices";
+    property name="wirebox" inject="wirebox";
+    property name="settings" inject="coldbox:modulesettings:cblogin";
+    property name="renderer" inject="provider:coldbox:renderer";
+    property name="requestService" inject="coldbox:RequestService";
+    property name="router" inject="coldbox:router";
+    property name="logger" inject="logbox:logger:{this}";
+    property name="accentPalette" inject="AccentPalette@cblogin";
+    property name="moduleConfig" inject="coldbox:moduleConfig:cblogin";
+
+    // Manifest keys of the kit palettes, e.g. resources/kits/nocturne/themes/emerald.css.
+    variables.PALETTE_ENTRY_PATTERN = "^resources/kits/nocturne/themes/([a-z][a-z0-9-]*)\.css$";
+
+    // Session key of the pending two-factor login (see getPendingTwoFactor()).
+    variables.PENDING_TWO_FACTOR_KEY = "login__pendingTwoFactor";
+
+
+    /**
+     * authenticate
+     *
+     * Authenticates credentials through cbAuth, then checks the host User's
+     * `canAuthenticate()` result. A denied user is logged out immediately.
+     * Invalid credentials throw `invalidCredentials`; a denied user throws
+     * `notAuthenticatable`.
+     *
+     * When a two-factor provider is configured and this user has a second
+     * step, nobody is logged in: a pending login is stored and
+     * `twoFactorRequired` is thrown. A provider that fails throws
+     * `twoFactorUnavailable`. Every other case runs the code below unchanged.
+     *
+     * @username The submitted username, usually an email address.
+     * @password The supplied password.
+     */
+    void function authenticate( required string username, required string password ) {
+
+        // Must run BEFORE cbAuth's authenticate(), which logs the session in.
+        if ( hasTwoFactorProvider() ) {
+            challengeIfTwoFactorRequired( arguments.username, arguments.password );
+        }
+
+        var auth = getAuth();
+        auth.authenticate( arguments.username, arguments.password );
+
+        // Apply the host's account rules after cbAuth accepts the credentials.
+        var user = auth.getUser();
+        if ( !user.canAuthenticate() ) {
+            // End the cbAuth session before reporting the denial.
+            auth.logout();
+            throw(
+                type    = "notAuthenticatable",
+                message = "User is not allowed to authenticate at this time."
+            );
+        }
+    }
+
+    /**
+     * isLoggedIn
+     *
+     * Returns whether cbAuth has a logged-in user for the current request.
+     */
+    boolean function isLoggedIn() {
+        return getAuth().isLoggedIn();
+    }
+
+
+    /**
+     * completeLogin
+     *
+     * The shared exit for a login that was proven some other way than cbAuth's
+     * own `authenticate()`: today the two-factor code page, later SSO and
+     * passkeys. It applies the host's `canAuthenticate()` rule, starts the
+     * cbAuth session, saves a remember-me token when asked, and clears any
+     * pending two-factor login.
+     *
+     * A user denied by `canAuthenticate()` is not logged in and
+     * `notAuthenticatable` is thrown.
+     *
+     * The caller announces `onLoginAttempt` and relocates. That stays in the
+     * handler because it must happen explicitly, right before `relocate()`.
+     *
+     * @user    The user to log in (the host's User object).
+     * @context Details of this login. `via` names the way in ("password",
+     *          later "sso" or "passkey"). `rememberMe` true saves a token.
+     */
+    void function completeLogin( required any user, struct context = {} ) {
+
+        if ( !arguments.user.canAuthenticate() ) {
+            clearPendingTwoFactor();
+            throw(
+                type    = "notAuthenticatable",
+                message = "User is not allowed to authenticate at this time."
+            );
+        }
+
+        getAuth().login( arguments.user );
+
+        if (
+            settings.rememberMe.enabled &&
+            arguments.context.keyExists( "rememberMe" ) &&
+            isBoolean( arguments.context.rememberMe ) &&
+            arguments.context.rememberMe
+        ) {
+            rememberMe();
+        }
+
+        clearPendingTwoFactor();
+
+    }
+
+
+    /**
+     * hasTwoFactorProvider
+     *
+     * Returns true when the host named a provider in `twoFactor.provider`.
+     */
+    boolean function hasTwoFactorProvider() {
+        return len( trim( settings.twoFactor.provider ) ) > 0;
+    }
+
+
+    /**
+     * getTwoFactorMethods
+     *
+     * Asks the provider which second-step methods this user has and returns
+     * them in a fixed shape: `{ id, label, prompt, delivered, numeric }`.
+     * An empty array means the user has no second step.
+     *
+     * FAILS CLOSED. If the provider cannot be found, throws, or returns
+     * anything but an array of well-formed methods, this throws
+     * `twoFactorUnavailable` and the login is refused. Treating a broken
+     * provider as "no methods" would silently turn 2FA off.
+     *
+     * @user    The user who passed the first step.
+     * @context How the user got this far, for example `{ via: "password" }`.
+     */
+    array function getTwoFactorMethods( required any user, required struct context ) {
+
+        var methods = "";
+
+        try {
+            methods = getTwoFactorProvider().getMethods( arguments.user, arguments.context );
+        } catch ( any e ) {
+            logger.error(
+                "login: the two-factor provider '#settings.twoFactor.provider#' failed in getMethods(); the login was refused. Cause: #e.type# - #e.message#",
+                e
+            );
+            throw(
+                type    = "twoFactorUnavailable",
+                message = "The two-factor provider failed."
+            );
+        }
+
+        if ( isNull( methods ) || !isArray( methods ) ) {
+            logger.error( "login: the two-factor provider '#settings.twoFactor.provider#' did not return an array from getMethods(); the login was refused." );
+            throw(
+                type    = "twoFactorUnavailable",
+                message = "The two-factor provider returned an invalid result."
+            );
+        }
+
+        var result = [];
+
+        for ( var method in methods ) {
+
+            // One bad entry refuses the login. Dropping it could leave an empty list,
+            // which means "no second step".
+            if (
+                !isStruct( method ) ||
+                !method.keyExists( "id" ) ||
+                !isSimpleValue( method.id ) ||
+                !reFind( "^[A-Za-z0-9_-]{1,50}$", method.id )
+            ) {
+                logger.error( "login: the two-factor provider '#settings.twoFactor.provider#' returned a method without a valid id; the login was refused." );
+                throw(
+                    type    = "twoFactorUnavailable",
+                    message = "The two-factor provider returned an invalid method."
+                );
+            }
+
+            result.append( {
+                "id"        : toString( method.id ),
+                "label"     : ( method.keyExists( "label" ) && isSimpleValue( method.label ) && len( trim( method.label ) ) ) ? toString( method.label ) : toString( method.id ),
+                "prompt"    : ( method.keyExists( "prompt" ) && isSimpleValue( method.prompt ) && len( trim( method.prompt ) ) ) ? toString( method.prompt ) : "Enter your verification code.",
+                "delivered" : ( method.keyExists( "delivered" ) && isBoolean( method.delivered ) && method.delivered ) ? true : false,
+                "numeric"   : ( method.keyExists( "numeric" ) && isBoolean( method.numeric ) && !method.numeric ) ? false : true
+            } );
+
+        }
+
+        return result;
+
+    }
+
+
+    /**
+     * sendTwoFactorCode
+     *
+     * Asks the provider to send a code for a delivered method. Returns false
+     * when the provider refused or failed. A failed send is not a failed
+     * login: the caller shows a message and lets the user pick another method.
+     *
+     * @user     The user to send the code to.
+     * @methodId The id of one of the user's methods.
+     */
+    boolean function sendTwoFactorCode( required any user, required string methodId ) {
+        try {
+            var sent = getTwoFactorProvider().sendCode( arguments.user, arguments.methodId );
+            return ( !isNull( sent ) && isBoolean( sent ) && sent ) ? true : false;
+        } catch ( any e ) {
+            logger.error(
+                "login: the two-factor provider '#settings.twoFactor.provider#' failed in sendCode(); no code was sent. Cause: #e.type# - #e.message#",
+                e
+            );
+            return false;
+        }
+    }
+
+
+    /**
+     * verifyTwoFactorCode
+     *
+     * Asks the provider whether the code is right. Only an explicit `true`
+     * counts. A provider that throws does not verify anything:
+     * `twoFactorUnavailable` is thrown instead.
+     *
+     * @user     The user being verified.
+     * @methodId The id of one of the user's methods.
+     * @code     The submitted code.
+     */
+    boolean function verifyTwoFactorCode( required any user, required string methodId, required string code ) {
+        try {
+            var verified = getTwoFactorProvider().verifyCode( arguments.user, arguments.methodId, arguments.code );
+            return ( !isNull( verified ) && isBoolean( verified ) && verified ) ? true : false;
+        } catch ( any e ) {
+            logger.error(
+                "login: the two-factor provider '#settings.twoFactor.provider#' failed in verifyCode(); the code was not accepted. Cause: #e.type# - #e.message#",
+                e
+            );
+            throw(
+                type    = "twoFactorUnavailable",
+                message = "The two-factor provider failed."
+            );
+        }
+    }
+
+
+    /**
+     * getPendingTwoFactor
+     *
+     * Returns the pending login: the state kept between a correct password and
+     * an accepted code. Returns an empty struct when there is none, or when it
+     * has expired (an expired one is removed).
+     *
+     * Keys: `userId`, `via`, `expiresAt` (seconds since 1970), `methodId`,
+     * `rememberMe`, `target`, `sendFailed`. It never holds a password or a code.
+     */
+    struct function getPendingTwoFactor() {
+
+        var pending = getPendingStorage().get( variables.PENDING_TWO_FACTOR_KEY, {} );
+
+        if (
+            isNull( pending ) ||
+            !isStruct( pending ) ||
+            !pending.keyExists( "userId" ) ||
+            !pending.keyExists( "expiresAt" ) ||
+            !isNumeric( pending.expiresAt )
+        ) {
+            return {};
+        }
+
+        if ( pending.expiresAt <= epochSeconds() ) {
+            clearPendingTwoFactor();
+            return {};
+        }
+
+        return pending;
+
+    }
+
+
+    /**
+     * updatePendingTwoFactor
+     *
+     * Changes keys on the pending login and saves it. Does nothing when there
+     * is no pending login. It cannot change who the login is for or when it
+     * expires.
+     *
+     * @changes The keys to set, for example `{ methodId: "email" }`.
+     */
+    void function updatePendingTwoFactor( required struct changes ) {
+
+        var pending = getPendingTwoFactor();
+
+        if ( pending.isEmpty() ) {
+            return;
+        }
+
+        for ( var key in arguments.changes ) {
+            if ( !listFindNoCase( "userId,expiresAt", key ) ) {
+                pending[ key ] = arguments.changes[ key ];
+            }
+        }
+
+        // Always write back: only a plain session scope keeps structs by reference.
+        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
+
+    }
+
+
+    /**
+     * clearPendingTwoFactor
+     *
+     * Removes the pending login, if any.
+     */
+    void function clearPendingTwoFactor() {
+        getPendingStorage().delete( variables.PENDING_TWO_FACTOR_KEY );
+    }
+
+
+    /**
+     * getPendingTwoFactorUser
+     *
+     * Loads the user a pending login belongs to. The user service returns an
+     * unloaded user when the account no longer exists.
+     *
+     * This does not use `getUserById()`, which declares a numeric id. Hosts may
+     * use string ids, and BoxLang enforces declared argument types.
+     *
+     * @pending The struct `getPendingTwoFactor()` returned.
+     */
+    any function getPendingTwoFactorUser( required struct pending ) {
+        return getUserService().retrieveUserById( arguments.pending.userId );
+    }
+
+
+    /**
+     * challengeIfTwoFactorRequired
+     *
+     * The pre-check `authenticate()` runs when a provider is configured. When
+     * the password is right, the host allows the user, and the user has at
+     * least one second-step method, it stores a pending login, sends the first
+     * code if that method is delivered, and throws `twoFactorRequired`.
+     *
+     * In every other case it returns quietly and `authenticate()` carries on
+     * with cbAuth as usual, so wrong passwords, denied users and users without
+     * 2FA behave exactly as they do with no provider.
+     *
+     * @username The submitted username.
+     * @password The supplied password.
+     */
+    private void function challengeIfTwoFactorRequired( required string username, required string password ) {
+
+        var userService = getUserService();
+
+        if ( !userService.isValidCredentials( arguments.username, arguments.password ) ) {
+            return;
+        }
+
+        var user = userService.retrieveUserByUsername( arguments.username );
+
+        // A denied user never reaches the code page and is never sent a code.
+        if ( !user.canAuthenticate() ) {
+            return;
+        }
+
+        var methods = getTwoFactorMethods( user, { "via" : "password" } );
+
+        if ( !methods.len() ) {
+            return;
+        }
+
+        // Simple values only, so the struct survives any session storage backend.
+        var pending = {
+            "userId"     : user.getId(),
+            "via"        : "password",
+            "expiresAt"  : epochSeconds() + settings.twoFactor.pendingSeconds,
+            "methodId"   : methods[ 1 ].id,
+            "rememberMe" : false,
+            "target"     : "",
+            "sendFailed" : false
+        };
+
+        if ( methods[ 1 ].delivered ) {
+            pending.sendFailed = !sendTwoFactorCode( user, methods[ 1 ].id );
+        }
+
+        // A new password submit replaces any older pending login.
+        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
+
+        // A bare type on purpose: `catch( twoFactorRequired e )` would not match a dotted one.
+        throw(
+            type    = "twoFactorRequired",
+            message = "A second login step is required."
+        );
+
+    }
+
+
+    /**
+     * getTwoFactorProvider
+     *
+     * Returns the host's two-factor provider. Callers wrap this in a try:
+     * WireBox throws when the configured name cannot be found.
+     */
+    private any function getTwoFactorProvider() {
+        return wirebox.getInstance( settings.twoFactor.provider );
+    }
+
+
+    /**
+     * getPendingStorage
+     *
+     * Returns the session storage cbAuth itself uses, so the pending login
+     * lives and dies with the same session as the login it leads to.
+     */
+    private any function getPendingStorage() {
+        return wirebox.getInstance( "SessionStorage@cbauth" );
+    }
+
+
+    /**
+     * epochSeconds
+     *
+     * Returns the current time as whole seconds since 1970. A plain number
+     * stores and compares the same way on every engine and storage backend,
+     * which a date object does not.
+     */
+    private numeric function epochSeconds() {
+        return int( createObject( "java", "java.lang.System" ).currentTimeMillis() / 1000 );
+    }
+
+
+    /**
+     * getBlockedIp
+     *
+     * Returns a struct describing the active block on the given IP, if any.
+     * Shape: { active: boolean, unblockDate: date|"", timeRemaining: string }
+     *
+     * @ipAddress The IP address to check.
+     */
+    struct function getBlockedIp( ipAddress ) {
+        return getAuditService().getActiveBlock( arguments.ipAddress );
+    }
+
+    /**
+     * getFailedAttemptCount
+     *
+     * Counts failures for the current IP during the configured
+     * `security.maxSeconds` window.
+     */
+    numeric function getFailedAttemptCount() {
+        return getAuditService().countRecentFailures(
+            ipAddress     = getIpAddress(),
+            withinSeconds = settings.security.maxSeconds
+        );
+    }
+
+    /**
+     * isHumanCheckRequired
+     *
+     * Returns true when the failure threshold is reached and a human verifier
+     * is configured.
+     *
+     * @failedAttempts The current failed-attempt count for the IP.
+     */
+    boolean function isHumanCheckRequired( required numeric failedAttempts ) {
+        return ( arguments.failedAttempts >= settings.security.minFailedLoginsByIp )
+            && len( settings.security.humanVerifier );
+    }
+
+    /**
+     * getRemainingAttempts
+     *
+     * Returns how many more failures are allowed before the IP is blocked.
+     *
+     * @failedAttempts The current failed-attempt count for the IP.
+     */
+    numeric function getRemainingAttempts( required numeric failedAttempts )  {
+        return settings.security.maxFailedLoginsByIp - failedAttempts;
+    }
+
+    /**
+     * shouldBlockIp
+     *
+     * Returns true if IP blocking is enabled and the failed-attempt count has
+     * reached the configured blocking threshold.
+     *
+     * @failedAttempts The current failed-attempt count.
+     */
+    boolean function shouldBlockIp( required numeric failedAttempts ) {
+        return settings.security.enableBlockedIp
+            && ( arguments.failedAttempts >= settings.security.maxFailedLoginsByIp );
+    }
+
+    /**
+     * blockIp
+     *
+     * Blocks an IP address for `settings.security.blockSeconds`.
+     *
+     * @ipAddress The IP to block.
+     */
+    struct function blockIp( required string ipAddress ) {
+        return getAuditService().blockIp(
+            ipAddress       = arguments.ipAddress,
+            durationSeconds = settings.security.blockSeconds
+        );
+    }
+    
+
+    /**
+     * createAttempt
+     *
+     * Records a single login (or reset/update) attempt via the audit service.
+     *
+     * @username The username (or email) supplied with the attempt.
+     * @success  Whether the attempt succeeded.
+     * @event    The ColdBox event for the attempt.
+     * @message  A short description of the result.
+     */
+    void function createAttempt(
+        required string username,
+        required boolean success,
+        required string event,
+        required string message
+    ) {
+        getAuditService().recordAttempt(
+            username  = arguments.username,
+            ipAddress = getIpAddress(),
+            success   = arguments.success,
+            event     = arguments.event,
+            message   = arguments.message
+        );
+    }
+
+
+    /**
+     * getUserByEmailAddress
+     *
+     * Looks up a user by username/email via the host-supplied user service.
+     *
+     * @emailAddress The email/username to look up.
+     */
+    any function getUserByEmailAddress( required string emailAddress ) {
+        return getUserService().retrieveUserByUsername( arguments.emailAddress );
+    }
+
+    /**
+     * getUserByEmailAddressOrFail
+     *
+     * Looks up a user by username/email and throws `EntityNotFound` when no
+     * loaded user is returned.
+     *
+     * @emailAddress The email/username to look up.
+     */
+    any function getUserByEmailAddressOrFail( required string emailAddress ) {
+
+        var user = getUserByEmailAddress( arguments.emailAddress );
+
+        // Stop the reset flow when the user service returns an unloaded user.
+        if ( !user.isLoaded() ) {
+            throw( "User Not Found", "EntityNotFound" );
+        }
+
+        return user;
+
+    }
+
+    /**
+     * getUserById
+     *
+     * Looks up a user by unique identifier via the host-supplied user service.
+     *
+     * @userId The unique identifier of the user.
+     */
+    any function getUserById( required numeric userId ) {
+        return getUserService().retrieveUserById( arguments.userId );
+    }
+
+
+    /**
+     * rememberMe
+     *
+     * Saves a token for the current user when remember-me is configured.
+     * If remember-me is not configured, this method does nothing. If the
+     * service fails, this method logs the error and lets the login finish.
+     */
+    void function rememberMe() {
+        if ( !hasRememberService() ) {
+            return;
+        }
+        try {
+            getRemember().rememberMe( getAuth().getUserId() );
+        } catch ( any e ) {
+            logger.error(
+                "login: remember-me save failed; the login succeeded and continues without a remember-me token. Cause: #e.type# - #e.message#",
+                e
+            );
+        }
+    }
+
+    /**
+     * forgetMe
+     *
+     * Removes the current remember-me token when remember-me is configured.
+     * If remember-me is not configured, this method does nothing. If the
+     * service fails, this method logs the error and lets the request finish.
+     */
+    void function forgetMe() {
+        if ( !hasRememberService() ) {
+            return;
+        }
+        try {
+            getRemember().forgetMe();
+        } catch ( any e ) {
+            logger.error(
+                "login: remember-me forget failed; continuing without removing the token. Cause: #e.type# - #e.message#",
+                e
+            );
+        }
+    }
+
+    /**
+     * attemptRememberMeRecall
+     *
+     * Recalls a user from a remember-me cookie before host security checks.
+     * A successful recall starts a cbAuth session and records an audit attempt.
+     *
+     * The recalled user must still pass `canAuthenticate()`, the same gate a
+     * form login uses. A denied user is not logged in, the token is removed so
+     * it is not retried on every request, and a failed attempt is recorded.
+     *
+     * An invalid or expired token is removed. Any other error is logged, and
+     * the request continues without recall. Service errors leave the cookie
+     * in place so a later request can try again. If the audit write fails
+     * after login, the user stays logged in.
+     *
+     * @event The current request context used for the audit event name.
+     */
+    void function attemptRememberMeRecall( required any event ) {
+
+        // Skip recall when the optional service is not configured.
+        if ( !hasRememberService() ) {
+            return;
+        }
+
+        // Keep the service lookup inside this try. getRemember() can throw
+        // when WireBox cannot find the configured service.
+        try {
+            var auth = getAuth();
+            var remember = getRemember();
+
+            if ( auth.isLoggedIn() || !remember.cookieExists() ) {
+                return;
+            }
+
+            try {
+                var user = remember.recallMe();
+                if ( user.isLoaded() ) {
+
+                    // Apply the host's account rules before starting a session.
+                    if ( !user.canAuthenticate() ) {
+                        remember.forgetMe();
+                        createAttempt(
+                            username = user.getUsername(),
+                            success = false,
+                            event = arguments.event.getCurrentEvent(),
+                            message = "Remember-me recall denied by canAuthenticate()"
+                        );
+                        return;
+                    }
+
+                    auth.login( user );
+                    createAttempt(
+                        username = user.getUsername(),
+                        success = true,
+                        event = arguments.event.getCurrentEvent(),
+                        message = "User recalled from remember me cookie"
+                    );
+                }
+            } catch ( InvalidToken e ) {
+                // Remove the bad token. The outer catch handles a removal error.
+                remember.forgetMe();
+            }
+        } catch ( any e ) {
+            logger.error(
+                "login: remember-me recall failed; skipping recall for this request and leaving the cookie in place. Cause: #e.type# - #e.message#",
+                e
+            );
+        }
+
+    }
+
+    /**
+     * enablePasswordReset
+     *
+     * Creates an expiring reset key and emails its reset link. Throws
+     * `EntityNotFound` when the address does not match a loaded user.
+     *
+     * @emailAddress The address that requested the reset.
+     */
+    void function enablePasswordReset( required string emailAddress ) {
+
+        var expirationDate = dateAdd( "h", settings.reset.expireHours, now() );
+        // Let the handler hide whether the submitted address has an account.
+        var user = getUserByEmailAddressOrFail( arguments.emailAddress );
+
+        var key = user.createPasswordResetKey( expirationDate );
+        // Encode both query values so special characters cannot break the reset link.
+        var link = buildEmailLink( settings.reset.event ) &
+            "?emailAddress=" & urlEncodedFormat( arguments.emailAddress ) &
+            "&key=" & urlEncodedFormat( key );
+
+        var emailBody = renderEmailBody( settings.views.emailReset, {
+            user = user,
+            link = link,
+            expireHours = settings.reset.expireHours,
+            expirationDate = expirationDate
+        } );
+
+        // Build and send the password reset email.
+        var email = mailService.newMail(
+            to = arguments.emailAddress,
+            from = settings.email.from,
+            subject = settings.reset.emailSubject,
+            type = settings.email.type,
+            body = emailBody
+        );
+
+        logMailResult( mailService.send( email ), "password reset email to #arguments.emailAddress#" );
+
+    }
+
+    /**
+     * buildEmailLink
+     *
+     * Builds an absolute link to an event for use inside an email. This is the
+     * one place the module builds email links.
+     *
+     * ColdBox builds absolute links from the incoming request. With the router's
+     * `multiDomainDiscovery` on (the default), the host comes from the
+     * `X-Forwarded-Host` header, or else the `Host` header, and a client can
+     * forge both. A forged host in a reset email sends the victim's reset key to
+     * the attacker's site. When `settings.email.linkBaseUrl` is set, its origin
+     * replaces whatever scheme and host ColdBox produced. The path is kept, so a
+     * routing app mapping still works.
+     *
+     * Do not try to pass the origin through `buildLink()`'s `baseURL` argument
+     * instead. ColdBox accepts and trims it, then always uses `SESBaseURL`.
+     *
+     * When the setting is empty, the ColdBox link is returned unchanged, and a
+     * warning is logged once per application lifetime if the router would trust
+     * the request's host.
+     *
+     * @to The event to link to, such as `settings.reset.event`.
+     */
+    string function buildEmailLink( required string to ) {
+
+        var link = getRequestContext().buildLink( to = arguments.to );
+        var base = resolveLinkBaseUrl( settings.email.linkBaseUrl );
+
+        if ( !len( base ) ) {
+            warnAboutUntrustedLinkHost();
+            return link;
+        }
+
+        // Drop the scheme and authority, then attach the trusted origin.
+        var path = reReplaceNoCase( link, "^[a-z][a-z0-9+.\-]*://[^/]*", "" );
+        if ( left( path, 1 ) != "/" ) {
+            path = "/" & path;
+        }
+
+        return base & path;
+    }
+
+    /**
+     * resolveLinkBaseUrl
+     *
+     * Validates `settings.email.linkBaseUrl` and returns it without a trailing
+     * slash, or an empty string when it is not set. Only an http or https origin
+     * is accepted: a scheme, a host and an optional port, with no path, query,
+     * or whitespace. An invalid value throws `login.InvalidLinkBaseUrl` instead
+     * of quietly falling back to a link built from the request's host.
+     *
+     * @linkBaseUrl The configured value.
+     */
+    string function resolveLinkBaseUrl( required string linkBaseUrl ) {
+
+        var base = reReplace( trim( arguments.linkBaseUrl ), "/+$", "" );
+
+        if ( !len( base ) ) {
+            return "";
+        }
+
+        if ( !reFindNoCase( "^https?://[^/?##\s]+$", base ) ) {
+            throw(
+                type    = "login.InvalidLinkBaseUrl",
+                message = "The login module's email.linkBaseUrl setting is not a valid origin.",
+                detail  = "Set `moduleSettings.cblogin.email.linkBaseUrl` to a scheme and host only, such as " &
+                    "`https://www.example.com` (a port is allowed, a path is not). Received: '#arguments.linkBaseUrl#'."
+            );
+        }
+
+        return base;
+    }
+
+    /**
+     * warnAboutUntrustedLinkHost
+     *
+     * Logs one warning per application lifetime when email links are built from
+     * the request's host because `email.linkBaseUrl` is empty and the router's
+     * `multiDomainDiscovery` is on.
+     */
+    private void function warnAboutUntrustedLinkHost() {
+
+        if ( variables.keyExists( "linkHostWarningLogged" ) ) {
+            return;
+        }
+        variables.linkHostWarningLogged = true;
+
+        if ( router.getMultiDomainDiscovery() && logger.canWarn() ) {
+            logger.warn(
+                "login: email links are built from the request's Host / X-Forwarded-Host header, which a client can forge. " &
+                "Set `email.linkBaseUrl`, or call setMultiDomainDiscovery( false ) and setBaseUrl() in config/Router.cfc. " &
+                "See the 'Protect reset links' section of docs/configuration.md."
+            );
+        }
+    }
+
+    /**
+     * sendPasswordUpdatedConfirmation
+     *
+     * Sends a security notice after a password change. The caller decides how
+     * to handle a mail error because the password has already been saved.
+     *
+     * @emailAddress The address from the reset request.
+     * @user         The loaded user used to personalize the email.
+     */
+    void function sendPasswordUpdatedConfirmation( required string emailAddress, required any user ) {
+
+        var emailBody = renderEmailBody( settings.views.emailUpdated, {
+            user = arguments.user
+        } );
+
+        // Build and send the password-change confirmation.
+        var email = mailService.newMail(
+            to = arguments.emailAddress,
+            from = settings.email.from,
+            subject = settings.update.emailSubject,
+            type = settings.email.type,
+            body = emailBody
+        );
+
+        logMailResult( mailService.send( email ), "password updated confirmation to #arguments.emailAddress#" );
+
+    }
+
+    /**
+     * renderEmailBody
+     *
+     * Renders a module email view, with the configured layout when present.
+     *
+     * @viewKey The module view to render (e.g. settings.views.emailReset).
+     * @args    Data struct passed through to the view/layout.
+     */
+    private string function renderEmailBody( required string viewKey, required struct args ) {
+
+        if ( len( settings.email.layout ) ) {
+            return renderer.layout(
+                layout = settings.email.layout,
+                module = settings.email.layoutModule,
+                view = arguments.viewKey,
+                viewModule = "cblogin",
+                args = arguments.args
+            );
+        }
+
+        return renderer.view(
+            view = arguments.viewKey,
+            module = "cblogin",
+            args = arguments.args
+        );
+
+    }
+
+    /**
+     * logMailResult
+     *
+     * Writes cbMailServices send failures to the application log.
+     *
+     * @mailResult The Mail bean returned by mailService.send().
+     * @context    Short description of which email this was, for the log line.
+     */
+    private void function logMailResult( required any mailResult, required string context ) {
+
+        if ( arguments.mailResult.hasErrors() ) {
+            writeLog(
+                text = "Login module: #arguments.context# failed to send. #arrayToList( arguments.mailResult.getResultMessages(), '; ' )#",
+                type = "error",
+                log  = "application"
+            );
+        }
+
+    }
+
+    /**
+     * getUserByPasswordResetKeyOrFail
+     *
+     * Returns the user when the email and reset key match. Throws `InvalidKey`
+     * for an unknown user or an invalid or expired key.
+     *
+     * @emailAddress The email/username on the reset link.
+     * @key          The reset key on the reset link.
+     */
+    any function getUserByPasswordResetKeyOrFail( required string emailAddress, required string key ) {
+
+        var user = getUserService().retrieveUserByUsername( arguments.emailAddress );
+
+        if (
+            !user.isLoaded() ||
+            !user.isValidPasswordResetKey( arguments.key ) ) {
+            throw(
+                message = "invalid key",
+                type = "InvalidKey"
+            );
+        }
+
+        // The user is loaded and the reset key is valid.
+        return user;
+    }
+
+    /**
+     * logOut
+     *
+     * Ends the cbAuth session and removes any remember-me token.
+     */
+    void function logOut() {
+
+        var auth = getAuth();
+        var user = auth.getUser();
+        auth.logout();
+        forgetMe();
+
+    }
+
+
+    /**
+     * resolveTheme
+     *
+     * Validates `settings.styling` and returns everything the login layout needs
+     * to render the standalone look: the class prefix, the colour-mode rules the
+     * boot script reads, which stylesheets to load, and the accent CSS. It is the
+     * single source of truth for the valid `theme` and `palette` values.
+     *
+     * Deprecated and unknown values are mapped and logged ONCE per value for the
+     * life of the app (see `warnOnce()`), not on every request.
+     *
+     * Returned struct (3.0):
+     *   provider       - False here; true once a theme provider supplied the theme.
+     *   prefix         - Class prefix for kit blocks in the views ("login").
+     *   name           - Stamped as `<html data-theme-name>` ("login").
+     *   mode           - `styling.theme` after deprecations: auto, light, dark or unstyled.
+     *   modes          - Modes the page supports, space separated, first preferred.
+     *   defaultMode    - auto, light or dark: what the boot script uses with no saved choice.
+     *   initialMode    - The concrete mode the server prints in `<html data-theme>`.
+     *   allowUserMode  - Whether a saved choice applies (false: these pages have no picker).
+     *   modeStorageKey - localStorage key the boot script reads ("" = none).
+     *   legacyModeKey  - Older key the boot script migrates once ("" = none).
+     *   shipKit        - Whether to load the kit + module stylesheet (standalone.scss).
+     *   shipModuleCss  - Whether the module's own blocks ship (always with the kit here).
+     *   palette        - A valid kit palette name, or "".
+     *   paletteEntry   - That palette's Vite entry key, or "".
+     *   accent         - The accepted accent colour as configured, or "" when it was
+     *                    empty or rejected. For reference only; the layout prints accentCss.
+     *   accentCss      - The accent ramp from AccentPalette, or "". Computed hex only:
+     *                    the host's string never reaches the page.
+     *   headMarkup     - Raw head markup from a provider ("" here).
+     *   htmlAttributes - Extra `<html>` attributes from a provider ({} here).
+     *   logo           - Logo URL for the brand area ("" = the module's shield).
+     *
+     * With a provider theme (see `ILoginThemeProvider`), the result is passed through
+     * `mergeProviderTheme()`, which validates the provider's values over these.
+     *
+     * The 2.x keys (key, bodyClass, bsColorMode, shipStructural, shipTheme) were
+     * removed in 3.0 with the Bootstrap layout.
+     *
+     * @styling       The module's settings.styling struct.
+     * @providerTheme What the configured theme provider returned for this request
+     *                ({} = none, or it failed; see `fetchProviderTheme()`).
+     */
+    struct function resolveTheme( required struct styling, struct providerTheme = {} ) {
+
+        var requested = arguments.styling.keyExists( "theme" ) ? trim( arguments.styling.theme ) : "auto";
+        var mode      = resolveThemeMode( requested );
+        var shipCss   = ( mode != "unstyled" );
+
+        var palette = "";
+        if ( shipCss && arguments.styling.keyExists( "palette" ) ) {
+            palette = resolvePalette( arguments.styling.palette );
+        }
+
+        var accentCss = "";
+        var seed      = arguments.styling.keyExists( "accent" ) ? trim( arguments.styling.accent ) : "";
+        if ( shipCss && len( seed ) ) {
+            accentCss = accentPalette.tokensFor( seed );
+            if ( !len( accentCss ) ) {
+                warnOnce(
+                    "accent:" & lCase( seed ),
+                    "login: styling.accent '#left( seed, 64 )#' is not a ##rgb, ##rrggbb or oklch() colour, so it is ignored. "
+                    & "3.0 builds the kit's accent ramp from the colour and needs one of those forms."
+                );
+            }
+        }
+
+        var theme = {
+            "provider"       : false,
+            "prefix"         : "login",
+            "name"           : "login",
+            "mode"           : mode,
+            "modes"          : ( mode == "light" ? "light" : mode == "dark" ? "dark" : "light dark" ),
+            "defaultMode"    : ( listFind( "light,dark", mode ) ? mode : "auto" ),
+            // `auto` paints light until the boot script reads the OS, so a visitor
+            // without JavaScript gets light.
+            "initialMode"    : ( mode == "dark" ? "dark" : "light" ),
+            "allowUserMode"  : false,
+            "modeStorageKey" : "",
+            "legacyModeKey"  : "",
+            "shipKit"        : shipCss,
+            "shipModuleCss"  : shipCss,
+            "palette"        : palette,
+            "paletteEntry"   : ( len( palette ) ? "resources/kits/nocturne/themes/#palette#.css" : "" ),
+            "accent"         : ( len( accentCss ) ? seed : "" ),
+            "accentCss"      : accentCss,
+            "headMarkup"     : "",
+            "htmlAttributes" : {},
+            "logo"           : ( arguments.styling.keyExists( "logo" ) ? trim( arguments.styling.logo ) : "" )
+        };
+
+        if ( !structIsEmpty( arguments.providerTheme ) ) {
+            return mergeProviderTheme( theme, arguments.providerTheme );
+        }
+        return theme;
+    }
+
+
+    /**
+     * fetchProviderTheme
+     *
+     * Asks the configured theme provider (`settings.themeProvider`) for this request's
+     * theme. Soft-fails like `rememberMeService`: a provider that cannot be resolved,
+     * throws, or returns something other than a struct is logged once and treated as
+     * absent, so the login page renders its standalone look instead of an error. A
+     * broken provider must never lock users out.
+     *
+     * The answer is kept in `prc._loginProviderTheme` for the rest of the request:
+     * `handlers/Widgets.cfc` runs another event, so `applyLayout()` can run twice.
+     *
+     * @event The current request context.
+     * @prc   The private request collection (holds the per-request memo).
+     */
+    struct function fetchProviderTheme( required any event, required struct prc ) {
+
+        if ( !len( settings.themeProvider ) ) {
+            return {};
+        }
+        if ( structKeyExists( arguments.prc, "_loginProviderTheme" ) ) {
+            return arguments.prc._loginProviderTheme;
+        }
+
+        var result = {};
+        try {
+            var answer = wirebox.getInstance( settings.themeProvider ).getLoginTheme( arguments.event );
+            if ( !isNull( answer ) && isStruct( answer ) ) {
+                result = answer;
+            } else {
+                warnOnce(
+                    "provider:notstruct",
+                    "login: theme provider '#settings.themeProvider#' did not return a struct; using the standalone look.",
+                    "error"
+                );
+            }
+        } catch ( any e ) {
+            warnOnce(
+                "provider:" & e.type & ":" & e.message,
+                "login: theme provider '#settings.themeProvider#' failed (#e.type#: #e.message#); using the standalone look.",
+                "error"
+            );
+        }
+
+        arguments.prc._loginProviderTheme = result;
+        return result;
+    }
+
+
+    /**
+     * mergeProviderTheme
+     *
+     * Validates a theme provider's answer and lays it over the standalone theme. Every
+     * value is checked; an invalid one keeps the standalone value (or the documented
+     * default), and unknown keys are ignored. Without a valid `prefix` the provider is
+     * ignored entirely and the standalone theme comes back unchanged (logged once).
+     *
+     * Under a provider the module ships no kit, palette or accent of its own: the
+     * provider's `headMarkup` brings them. `unstyled` still drops the module CSS, but
+     * `headMarkup` is printed anyway, because it is the host's own choice.
+     *
+     * @theme    The standalone theme from `resolveTheme()`.
+     * @provider What the provider returned.
+     */
+    struct function mergeProviderTheme( required struct theme, required struct provider ) {
+
+        var p = arguments.provider;
+
+        var prefix = p.keyExists( "prefix" ) && isSimpleValue( p.prefix ) ? trim( p.prefix ) : "";
+        if ( !reFind( "^[a-z][a-z0-9]*$", prefix ) ) {
+            warnOnce(
+                "provider:prefix:" & left( prefix, 64 ),
+                "login: theme provider '#settings.themeProvider#' returned no valid prefix ('#left( prefix, 64 )#'); "
+                & "it must be lowercase letters and digits, starting with a letter. Using the standalone look.",
+                "error"
+            );
+            return arguments.theme;
+        }
+
+        var merged = duplicate( arguments.theme );
+        merged[ "provider" ] = true;
+        merged[ "prefix" ]   = prefix;
+        merged[ "name" ]     = providerValue( p, "name", "^[a-z][a-z0-9-]*$", prefix );
+
+        // Modes: light and/or dark, in the provider's order, no repeats.
+        var modes = [];
+        if ( p.keyExists( "modes" ) && isSimpleValue( p.modes ) ) {
+            for ( var m in listToArray( lCase( p.modes ), " " ) ) {
+                if ( listFind( "light,dark", m ) && !arrayFind( modes, m ) ) {
+                    modes.append( m );
+                }
+            }
+        }
+        if ( !arrayLen( modes ) ) {
+            modes = [ "light", "dark" ];
+        }
+        merged[ "modes" ]       = arrayToList( modes, " " );
+        merged[ "defaultMode" ] = providerValue( p, "defaultMode", "^(auto|light|dark)$", "auto" );
+        var initial             = providerValue( p, "initialMode", "^(light|dark)$", "" );
+        merged[ "initialMode" ] = arrayFind( modes, initial ) ? initial : modes[ 1 ];
+
+        merged[ "allowUserMode" ]  = p.keyExists( "allowUserMode" ) && isBoolean( p.allowUserMode ) && p.allowUserMode;
+        merged[ "modeStorageKey" ] = providerValue( p, "modeStorageKey", "^[a-z0-9_-]*$", "" );
+        merged[ "legacyModeKey" ]  = providerValue( p, "legacyModeKey", "^[a-z0-9_-]*$", "" );
+
+        // Trusted: built by the host's own code (see ILoginThemeProvider).
+        merged[ "headMarkup" ] = p.keyExists( "headMarkup" ) && isSimpleValue( p.headMarkup ) ? p.headMarkup : "";
+
+        // Extra <html> attributes: data-* only, simple values, nothing the module owns.
+        // Sorted, so the markup is the same on every engine.
+        var attributes = structNew( "ordered" );
+        if ( p.keyExists( "htmlAttributes" ) && isStruct( p.htmlAttributes ) ) {
+            var names = structKeyArray( p.htmlAttributes );
+            arraySort( names, "textnocase" );
+            for ( var attrName in names ) {
+                var key = lCase( attrName );
+                if ( reFind( "^data-[a-z0-9-]+$", key )
+                    && !reFind( "^data-(theme|mode-|login-)", key )
+                    && isSimpleValue( p.htmlAttributes[ attrName ] ) ) {
+                    attributes[ key ] = p.htmlAttributes[ attrName ];
+                }
+            }
+        }
+        merged[ "htmlAttributes" ] = attributes;
+
+        if ( p.keyExists( "logo" ) && isSimpleValue( p.logo ) && len( trim( p.logo ) ) ) {
+            merged[ "logo" ] = trim( p.logo );
+        }
+
+        // The provider brings the kit, palette and accent; the module only adds its own blocks.
+        var shipModuleCss = !( p.keyExists( "shipModuleCss" ) && isBoolean( p.shipModuleCss ) && !p.shipModuleCss );
+        merged[ "shipKit" ]       = false;
+        merged[ "shipModuleCss" ] = shipModuleCss && arguments.theme.mode != "unstyled";
+        merged[ "palette" ]       = "";
+        merged[ "paletteEntry" ]  = "";
+        merged[ "accentCss" ]     = "";
+
+        return merged;
+    }
+
+
+    /**
+     * providerValue
+     *
+     * One simple value from a provider theme when it matches the pattern, else the
+     * fallback.
+     *
+     * @provider The provider's struct.
+     * @key      The key to read.
+     * @pattern  A regex the value must match (case-sensitive).
+     * @fallback What to use when the key is missing or invalid.
+     */
+    private string function providerValue( required struct provider, required string key, required string pattern, required string fallback ) {
+        if ( arguments.provider.keyExists( arguments.key ) && isSimpleValue( arguments.provider[ arguments.key ] ) ) {
+            var value = trim( arguments.provider[ arguments.key ] );
+            if ( reFind( arguments.pattern, value ) ) {
+                return value;
+            }
+        }
+        return arguments.fallback;
+    }
+
+
+    /**
+     * resolveThemeMode
+     *
+     * Maps a `styling.theme` value to a 3.0 mode: auto, light, dark or unstyled.
+     * Deprecated 2.x values map to their nearest 3.0 value, and they and unknown
+     * values are logged once each.
+     *
+     * @requested The configured theme value (any casing).
+     */
+    private string function resolveThemeMode( required string requested ) {
+
+        var value = lCase( arguments.requested );
+
+        if ( listFind( "auto,light,dark,unstyled", value ) ) {
+            return value;
+        }
+
+        if ( listFind( "simpleauto,simplelight,simpledark", value ) ) {
+            var mapped = replace( value, "simple", "" );
+            warnOnce(
+                "theme:" & value,
+                "login: styling.theme '#arguments.requested#' is deprecated in 3.0; using '#mapped#'. "
+                & "The glass and flat looks were replaced by the Nocturne kit."
+            );
+            return mapped;
+        }
+
+        if ( value == "none" ) {
+            warnOnce(
+                "theme:none",
+                "login: styling.theme 'none' is deprecated in 3.0; using 'auto'. The --login-* colour tokens it relied on no longer exist. "
+                & "Restyle with styling.additionalStylesheet over the kit's --ntn-* tokens, or use 'unstyled' to ship no module CSS."
+            );
+            return "auto";
+        }
+
+        warnOnce(
+            "theme:" & value,
+            "login: unknown styling.theme '#left( arguments.requested, 64 )#'; falling back to 'auto'. Valid values: auto, light, dark, unstyled."
+        );
+        return "auto";
+    }
+
+
+    /**
+     * resolvePalette
+     *
+     * Returns the palette name when it is one the build produced, else "" (with
+     * a warning logged once). Checking against the built manifest, rather than a
+     * hard-coded list, means a palette the layout asks mixr for always exists, so
+     * a kit upgrade can never turn a setting into an `EntryNotFound` error.
+     *
+     * @requested The configured palette name.
+     */
+    private string function resolvePalette( required string requested ) {
+
+        var value = lCase( trim( arguments.requested ) );
+        if ( !len( value ) ) {
+            return "";
+        }
+
+        var valid = getPaletteNames();
+        if ( arrayFind( valid, value ) ) {
+            return value;
+        }
+
+        warnOnce(
+            "palette:" & value,
+            "login: unknown styling.palette '#left( arguments.requested, 64 )#'; using the kit's default accent. "
+            & "Valid values: #( arrayLen( valid ) ? arrayToList( valid, ', ' ) : '(none built)' )#."
+        );
+        return "";
+    }
+
+
+    /**
+     * getPaletteNames
+     *
+     * The kit palettes present in `includes/vite-manifest.json`, read once and
+     * kept for the life of the singleton. An unreadable manifest yields an
+     * empty list (and one logged error), so every palette setting is ignored
+     * rather than breaking the page.
+     */
+    array function getPaletteNames() {
+
+        if ( structKeyExists( variables, "paletteNames" ) ) {
+            return variables.paletteNames;
+        }
+
+        var names = [];
+        try {
+            var manifest = deserializeJSON( fileRead( moduleConfig.path & "/includes/vite-manifest.json" ) );
+            for ( var entry in manifest ) {
+                if ( reFind( variables.PALETTE_ENTRY_PATTERN, entry ) ) {
+                    names.append( reReplace( entry, variables.PALETTE_ENTRY_PATTERN, "\1" ) );
+                }
+            }
+            arraySort( names, "text" );
+        } catch ( any e ) {
+            warnOnce( "manifest", "login: could not read the Vite manifest to list the kit palettes (#e.message#); styling.palette is ignored.", "error" );
+        }
+
+        variables.paletteNames = names;
+        return names;
+    }
+
+
+    /**
+     * resolveSecurityHeaders
+     *
+     * Validates `settings.securityHeaders` and returns the response headers the
+     * login pages should send. Only headers with a usable value are included, so
+     * an empty setting means that header is not sent at all.
+     *
+     * Every value is checked before it is emitted. An unrecognized
+     * `frameOptions` or `referrerPolicy` value is dropped and logged rather than
+     * sent, because a typo that silently disables a security header is worse
+     * than a missing one you can see in the log. Values containing a carriage
+     * return or line feed are dropped as well, which blocks response splitting
+     * through a host's configuration.
+     *
+     * The module ships NO Content-Security-Policy. A CSP applies to the whole
+     * page, and only the host knows which script, style and frame sources its
+     * login page needs. See "Response security headers" in docs/configuration.md.
+     *
+     * @securityHeaders The module's settings.securityHeaders struct.
+     */
+    struct function resolveSecurityHeaders( required struct securityHeaders ) {
+
+        var config = arguments.securityHeaders;
+
+        // Fall back to the shipped defaults so a partial struct is safe.
+        var csp      = config.keyExists( "contentSecurityPolicy" ) ? trim( config.contentSecurityPolicy ) : "";
+        var frame    = config.keyExists( "frameOptions" )          ? trim( config.frameOptions )          : "SAMEORIGIN";
+        var referrer = config.keyExists( "referrerPolicy" )        ? trim( config.referrerPolicy )        : "strict-origin";
+
+        // Ordered so the emitted headers keep a predictable order across engines.
+        var headers = structNew( "ordered" );
+
+        // The policy is free-form, so it only gets the header-injection check.
+        if ( len( csp ) && isEmittableHeaderValue( "Content-Security-Policy", csp ) ) {
+            headers[ "Content-Security-Policy" ] = csp;
+        }
+
+        // ALLOW-FROM was removed from the spec, so these are the only two values
+        // browsers still honor.
+        if ( len( frame ) ) {
+            var frameIdx = listFindNoCase( "DENY,SAMEORIGIN", frame );
+            if ( frameIdx ) {
+                headers[ "X-Frame-Options" ] = uCase( frame );
+            } else {
+                logger.warn( "login: unknown securityHeaders.frameOptions '#frame#'; header not sent. Valid values: DENY, SAMEORIGIN." );
+            }
+        }
+
+        if ( len( referrer ) ) {
+            var validReferrer = "no-referrer,no-referrer-when-downgrade,origin,origin-when-cross-origin,same-origin,strict-origin,strict-origin-when-cross-origin,unsafe-url";
+            var referrerIdx   = listFindNoCase( validReferrer, referrer );
+            if ( referrerIdx ) {
+                headers[ "Referrer-Policy" ] = listGetAt( validReferrer, referrerIdx );
+            } else {
+                logger.warn( "login: unknown securityHeaders.referrerPolicy '#referrer#'; header not sent. Valid values: #validReferrer#." );
+            }
+        }
+
+        return headers;
+    }
+
+
+    /**
+     * applyLayout
+     *
+     * Applies the module-scoped login layout for this or another module's
+     * handler. It publishes the login settings, theme and resolved security
+     * headers, sends those headers, then initializes the script and style
+     * arrays. It does not set `prc.entryPoint`, `prc.viewConfig`, or the
+     * response status.
+     *
+     * The security headers are sent here rather than from `layouts/Main.cfm`
+     * because the layout is replaceable: `layoutParentLookup` lets a host shadow
+     * it and `settings.views.layout` lets a host re-point it, either of which
+     * would silently drop the headers. Sending them here also runs before the
+     * action, so the response can never already be committed.
+     *
+     * @event The current request context.
+     * @prc   The private request collection to update.
+     */
+    void function applyLayout( required any event, required struct prc ) {
+
+        arguments.event.setLayout(
+            name   = settings.views.layout,
+            module = "cblogin"
+        );
+
+        arguments.prc.settings        = settings;
+        arguments.prc.theme           = resolveTheme( settings.styling, fetchProviderTheme( arguments.event, arguments.prc ) );
+        arguments.prc.securityHeaders = resolveSecurityHeaders( settings.securityHeaders );
+
+        // The colour-mode boot script is a plain file under includes/boot/, served by
+        // the module itself (not a Vite entry), so its URL is built here. The content
+        // hash in the query string changes whenever the file does, so a browser never
+        // runs a stale copy. `version` busts the cache of queued prc.styles files.
+        var moduleRoot = arguments.event.getModuleRoot( "cblogin" );
+        arguments.prc.theme[ "bootScriptUrl" ] = moduleRoot & "/includes/boot/mode-boot.js?v=" & getBootScriptHash();
+        arguments.prc.theme[ "version" ]       = moduleConfig.keyExists( "version" ) ? moduleConfig.version : "";
+
+        emitSecurityHeaders( arguments.event, arguments.prc.securityHeaders );
+
+        if ( !structKeyExists( arguments.prc, "scripts" ) ) {
+            arguments.prc.scripts = [];
+        }
+        if ( !structKeyExists( arguments.prc, "styles" ) ) {
+            arguments.prc.styles = [];
+        }
+
+    }
+
+
+    /**
+     * getBootScriptHash
+     *
+     * A short hash of `includes/boot/mode-boot.js`, read once and kept for the
+     * life of the singleton. Used to cache-bust the boot script URL. Falls back
+     * to the module version if the file cannot be read.
+     */
+    string function getBootScriptHash() {
+
+        if ( !structKeyExists( variables, "bootScriptHash" ) ) {
+            try {
+                variables.bootScriptHash = left( lCase( hash( fileRead( moduleConfig.path & "/includes/boot/mode-boot.js" ), "MD5" ) ), 10 );
+            } catch ( any e ) {
+                variables.bootScriptHash = moduleConfig.keyExists( "version" ) ? moduleConfig.version : "0";
+            }
+        }
+        return variables.bootScriptHash;
+    }
+
+
+    /**
+     * warnOnce
+     *
+     * Logs a configuration problem the first time it is seen and stays quiet
+     * after that. LoginService is a singleton, so the memo lasts for the life of
+     * the app (until a reinit). Theme settings are resolved on every request, and
+     * without this a single bad value would write the same warning on every page
+     * view.
+     *
+     * @key     Identifies the problem; the same key logs only once.
+     * @message The log message.
+     * @level   "warn" (default) or "error".
+     */
+    private void function warnOnce( required string key, required string message, string level = "warn" ) {
+
+        if ( !structKeyExists( variables, "warnedOnce" ) ) {
+            variables.warnedOnce = {};
+        }
+        if ( variables.warnedOnce.keyExists( arguments.key ) ) {
+            return;
+        }
+        variables.warnedOnce[ arguments.key ] = true;
+
+        if ( arguments.level == "error" ) {
+            logger.error( arguments.message );
+        } else {
+            logger.warn( arguments.message );
+        }
+    }
+
+
+    /**
+     * emitSecurityHeaders
+     *
+     * Sends each resolved header on the response.
+     *
+     * `setHTTPHeader()` calls the servlet response's `setHeader()`, which
+     * REPLACES an existing header of the same name. `cfheader` appends instead,
+     * and two `Content-Security-Policy` headers are enforced as their
+     * intersection with no error reported anywhere. Replacing guarantees exactly
+     * one header per name.
+     *
+     * The `name` and `value` arguments MUST be named. `setHTTPHeader()` takes
+     * `statusCode` first and branches on whether it was passed, so a positional
+     * call sets a status code instead of a header.
+     *
+     * `event` is declared `any` because BoxLang enforces declared types and
+     * cannot resolve a bare `RequestContext` name.
+     *
+     * @event   The current request context.
+     * @headers The resolved header name/value pairs.
+     */
+    private void function emitSecurityHeaders( required any event, required struct headers ) {
+
+        for ( var headerName in arguments.headers ) {
+            arguments.event.setHTTPHeader(
+                name  = headerName,
+                value = arguments.headers[ headerName ]
+            );
+        }
+
+    }
+
+
+    /**
+     * isEmittableHeaderValue
+     *
+     * Returns false when a configured header value contains a carriage return or
+     * line feed. Those characters would end the header early and let the rest of
+     * the value be read as additional headers or as response body, which is
+     * response splitting. Module settings can come from an environment variable,
+     * so the value is checked rather than trusted.
+     *
+     * @name  The header name, used only for the warning.
+     * @value The configured value.
+     */
+    private boolean function isEmittableHeaderValue( required string name, required string value ) {
+
+        if ( findOneOf( chr( 13 ) & chr( 10 ), arguments.value ) ) {
+            logger.warn( "login: securityHeaders value for '#arguments.name#' contains a line break; header not sent." );
+            return false;
+        }
+
+        return true;
+    }
+
+
+    /**
+     * normalizeRedirectTarget
+     *
+     * Trims a target and changes a leading `./` to `/`. This keeps the browser
+     * from resolving `./admin/` relative to `/login/`. Parent paths remain
+     * unchanged for `resolveRedirectTarget()` to reject.
+     *
+     * @target The candidate destination.
+     */
+    string function normalizeRedirectTarget( required string target ) {
+
+        var candidate = trim( arguments.target );
+
+        // Leave `../` unchanged so the redirect validator can reject it.
+        if ( left( candidate, 2 ) == "./" ) {
+            candidate = "/" & removeChars( candidate, 1, 2 );
+        }
+
+        return candidate;
+    }
+
+
+    /**
+     * resolveRedirectTarget
+     *
+     * Normalizes and validates a post-login destination, then returns the exact
+     * value callers should use. Same-host URLs become root-relative paths,
+     * allowlisted external URLs remain absolute, and internal event names remain
+     * unchanged. Missing or rejected values return `fallback`.
+     *
+     * Rejects control characters, protocol-relative URLs, parent paths,
+     * untrusted hosts, and unexpected schemes. Path checks must run before
+     * `isValid( "url" )` because supported CFML engines classify root-relative
+     * paths differently; reversing the order can reject a valid `/admin/` path.
+     *
+     * @target       The candidate destination (from the `target` param or cbSecurity's `_securedUrl`).
+     * @allowedHosts Extra hostnames permitted for absolute-URL targets (the current host is always allowed).
+     * @fallback     What to return when the candidate is missing or refused. Usually settings.relocate.onLogin.
+     * @currentHost  The host to treat as "this site". Defaults to cgi.server_name; passed explicitly by unit tests.
+     */
+    string function resolveRedirectTarget(
+        required string target,
+        array  allowedHosts = [],
+        string fallback     = "",
+        string currentHost  = cgi.server_name
+    ) {
+
+        // Check the normalized value that will be returned to the caller.
+        // This also turns `.//evil.com` into a protocol-relative URL for rejection.
+        var candidate = normalizeRedirectTarget( arguments.target );
+
+        // A missing target is normal, so use the fallback without logging.
+        if ( !len( candidate ) ) {
+            return arguments.fallback;
+        }
+
+        // Browsers remove tabs and newlines before parsing a URL. Reject them
+        // because `/<tab>/evil.com` would become the external URL `//evil.com`.
+        if ( reFind( "[[:cntrl:]]", candidate ) ) {
+            return rejectRedirectTarget( arguments.target, "it contains a control character", arguments.fallback );
+        }
+
+        // Normalize backslashes before checking URL path shapes.
+        var normalized = replace( candidate, "\", "/", "all" );
+
+        // Reject protocol-relative URLs because they can point to another host.
+        if ( left( normalized, 2 ) == "//" ) {
+            return rejectRedirectTarget( arguments.target, "it is protocol-relative", arguments.fallback );
+        }
+
+        // Return the checked, slash-normalized root-relative path.
+        if ( left( normalized, 1 ) == "/" ) {
+            return normalized;
+        }
+
+        // Accept an absolute URL only for this host or an allowlisted host.
+        if ( isValid( "url", candidate ) ) {
+            var parsed = "";
+            try {
+                parsed = createObject( "java", "java.net.URL" ).init( candidate );
+            } catch ( any e ) {
+                return rejectRedirectTarget( arguments.target, "the URL could not be parsed", arguments.fallback );
+            }
+
+            // Use java.net.URL so user information cannot be mistaken for the host.
+            var host = parsed.getHost();
+            if ( isNull( host ) || !len( host ) ) {
+                return rejectRedirectTarget( arguments.target, "the URL has no host", arguments.fallback );
+            }
+
+            // Remove the scheme and host from same-site URLs.
+            if ( host == arguments.currentHost ) {
+                return pathFromUrl( parsed );
+            }
+
+            // Keep the full URL when the host explicitly allows an external redirect.
+            if ( arrayFindNoCase( arguments.allowedHosts, host ) > 0 ) {
+                return candidate;
+            }
+
+            return rejectRedirectTarget(
+                arguments.target,
+                "the host '#host#' is neither this site nor in relocate.allowedRedirectHosts",
+                arguments.fallback
+            );
+        }
+
+        // Allow only the characters used by ColdBox event names. This excludes
+        // URL schemes, slashes, and whitespace.
+        if ( reFind( "^[a-zA-Z0-9_.:\-]+$", candidate ) > 0 ) {
+            return candidate;
+        }
+
+        return rejectRedirectTarget(
+            arguments.target,
+            "it is not a path, a URL, or an event name",
+            arguments.fallback
+        );
+    }
+
+
+    /**
+     * isSafeRedirectTarget
+     *
+     * Returns whether `resolveRedirectTarget()` accepts the candidate. New
+     * module code should use the resolved destination instead of this boolean.
+     *
+     * @target       The candidate destination.
+     * @allowedHosts Extra hostnames permitted for absolute-URL targets.
+     * @currentHost  The host to treat as "this site". Defaults to cgi.server_name.
+     */
+    boolean function isSafeRedirectTarget(
+        required string target,
+        array  allowedHosts = [],
+        string currentHost  = cgi.server_name
+    ) {
+
+        // An empty fallback makes a rejected target return an empty string.
+        return len(
+            resolveRedirectTarget(
+                target       = arguments.target,
+                allowedHosts = arguments.allowedHosts,
+                fallback     = "",
+                currentHost  = arguments.currentHost
+            )
+        ) > 0;
+    }
+
+
+    /**
+     * pathFromUrl
+     *
+     * Returns a parsed same-host URL as a path, query, and fragment. It reduces
+     * multiple leading slashes to one so the result cannot become a
+     * protocol-relative URL.
+     *
+     * @parsedUrl A java.net.URL instance whose host has already been trusted.
+     */
+    private string function pathFromUrl( required any parsedUrl ) {
+
+        var path = arguments.parsedUrl.getPath();
+        if ( isNull( path ) || !len( path ) ) {
+            path = "/";
+        }
+        path = reReplace( path, "^/+", "/" );
+
+        var queryString = arguments.parsedUrl.getQuery();
+        if ( !isNull( queryString ) && len( queryString ) ) {
+            path &= "?" & queryString;
+        }
+
+        var fragment = arguments.parsedUrl.getRef();
+        if ( !isNull( fragment ) && len( fragment ) ) {
+            path &= "##" & fragment;
+        }
+
+        return path;
+    }
+
+
+    /**
+     * rejectRedirectTarget
+     *
+     * Logs a redirect rejection at warning level and returns the fallback.
+     *
+     * @target   The original candidate.
+     * @reason   The validation rule that rejected the candidate.
+     * @fallback The destination to return instead.
+     */
+    private string function rejectRedirectTarget(
+        required string target,
+        required string reason,
+        required string fallback
+    ) {
+
+        if ( logger.canWarn() ) {
+            logger.warn(
+                "Redirect target '#arguments.target#' rejected because #arguments.reason#. Using '#arguments.fallback#' instead."
+            );
+        }
+
+        return arguments.fallback;
+    }
+
+
+    /**
+     * resolveContinueUrl
+     *
+     * Converts an event name, root-relative path, or URL into the Continue
+     * button's href. Returns an empty string when the destination is missing or
+     * points back to the login page, which hides the button.
+     *
+     * @target The resolved return target or configured Continue destination.
+     * @event  The current request context used to build event links.
+     */
+    string function resolveContinueUrl( required string target, required any event ) {
+
+        // Normalize a dot-relative path before deciding how to build the href.
+        var candidate = normalizeRedirectTarget( arguments.target );
+        if ( !len( candidate ) ) {
+            return "";
+        }
+
+        // Build an href from an absolute URL, root-relative path, or event name.
+        var href = "";
+        if ( isValid( "url", candidate ) || left( candidate, 1 ) == "/" ) {
+            href = candidate;
+        } else {
+            href = arguments.event.buildLink( to = candidate );
+        }
+
+        // Compare each supported spelling of the login page.
+        var selfHrefs = [
+            arguments.event.buildLink( to = "login." ),
+            arguments.event.buildLink( to = "cblogin:main.index" ),
+            arguments.event.getModuleEntryPoint( "cblogin" )
+        ];
+
+        var destPath = normalizeHrefPath( href );
+        for ( var selfHref in selfHrefs ) {
+            if ( destPath == normalizeHrefPath( selfHref ) ) {
+                return "";
+            }
+        }
+
+        return href;
+    }
+
+
+    /**
+     * normalizeHrefPath
+     *
+     * Removes the scheme, host, query string, and trailing slashes from an href,
+     * then adds a leading slash to a nonempty result for comparison.
+     *
+     * @href The href to normalize.
+     */
+    private string function normalizeHrefPath( required string href ) {
+        var path = trim( arguments.href );
+        if ( reFindNoCase( "^https?://", path ) ) {
+            path = reReplaceNoCase( path, "^https?://[^/]*", "" );
+        }
+        path = listFirst( path, "?" );
+        path = reReplace( path, "/+$", "" );
+        if ( len( path ) && left( path, 1 ) != "/" ) {
+            path = "/" & path;
+        }
+        return path;
+    }
+
+
+    /**
+     * getAuth
+     *
+     * Returns the configured authentication service.
+     */
+    private function getAuth() {
+        if ( !len( settings.authenticationService ) ) {
+            throw( "No authenticationService defined in module settings" );
+        }
+        return wirebox.getInstance( settings.authenticationService );
+    }
+
+    /**
+     * hasRememberService
+     *
+     * Returns true when the optional rememberMe module is wired up via
+     * `settings.rememberMeService`.
+     */
+    boolean function hasRememberService() {
+        return len( settings.rememberMeService ) > 0;
+    }
+
+    /**
+     * getRemember
+     *
+     * Returns the configured remember-me service, or an empty string when the
+     * optional service is not configured.
+     */
+    private function getRemember() {
+        if ( !hasRememberService() ) {
+            return "";
+        }
+        return wirebox.getInstance( settings.rememberMeService );
+    }
+
+    /**
+     * getAuditService
+     *
+     * Returns the host-provided audit service named in `settings.auditService`.
+     * The module ships no default implementation, so an empty setting is a
+     * configuration error. The throw stays lazy on purpose: it surfaces on the
+     * first login-related request instead of taking down the host app at boot.
+     */
+    private any function getAuditService() {
+        if ( !len( settings.auditService ) ) {
+            throw(
+                type    = "login.MissingAuditService",
+                message = "No auditService is configured for the login module.",
+                detail  = "The login module needs a host-provided audit service for attempt logging and IP throttling. " &
+                    "Create a component that implements `cblogin.interfaces.ILoginAuditService`, then set " &
+                    "`moduleSettings.cblogin.auditService` to its WireBox name. The readme section " &
+                    "'Provide an audit service' has a copy-paste qb implementation."
+            );
+        }
+        return wirebox.getInstance( settings.auditService );
+    }
+
+    /**
+     * getHumanVerifier
+     *
+     * Returns the configured human-verifier instance, or an empty string
+     * when none is configured.
+     */
+    any function getHumanVerifier() {
+        if ( !len( settings.security.humanVerifier ) ) {
+            return "";
+        }
+        return wirebox.getInstance( settings.security.humanVerifier );
+    }
+
+    /**
+     * getIpAddress
+     *
+     * Returns the client IP used for throttling and audit records. Proxy headers
+     * are used only when `security.trustUpstream` is true (see
+     * `resolveClientIp()`). The result is limited to the audit column's 50
+     * characters.
+     */
+    string function getIpAddress() {
+        return left( getRealIp( settings.security.trustUpstream ), 50 );
+    }
+
+    /**
+     * getUserService
+     *
+     * Returns cbAuth's host-supplied user service.
+     */
+    private any function getUserService() {
+        return getAuth().getUserService();
+    }
+
+
+    /**
+     * getRealIP
+     *
+     * Reads the request's headers and remote address and hands them to
+     * `resolveClientIp()`, which makes the actual decision.
+     *
+     * @trustUpstream If true, read the configured proxy header; otherwise use cgi.remote_addr.
+     */
+    private string function getRealIP( boolean trustUpstream = true ){
+        return resolveClientIp(
+            headers       = arguments.trustUpstream ? getHTTPRequestData( false ).headers : {},
+            remoteAddr    = cgi.remote_addr,
+            trustUpstream = arguments.trustUpstream,
+            headerName    = settings.security.upstreamIpHeader
+        );
+    }
+
+    /**
+     * resolveClientIp
+     *
+     * Returns the client IP used for throttling and audit records.
+     *
+     * Without `trustUpstream`, this is always the remote address. Forwarded
+     * headers are client-controlled, so trusting them lets a visitor pick their
+     * own IP and avoid throttling.
+     *
+     * With `trustUpstream`, the named header is read (`X-Forwarded-For` when
+     * `headerName` is empty) and its RIGHTMOST entry is used. Most proxies,
+     * including nginx, AWS ALB and Cloudflare, APPEND the address they saw to
+     * whatever the client sent, so the leftmost entry is attacker-controlled and
+     * the rightmost one was written by the proxy nearest this server. A
+     * single-value header such as `CF-Connecting-IP` is used whole. A missing or
+     * blank header falls back to the remote address.
+     *
+     * @headers       The request headers (getHTTPRequestData().headers).
+     * @remoteAddr    The connecting address (cgi.remote_addr).
+     * @trustUpstream Whether a proxy header may be trusted.
+     * @headerName    The proxy header to read. Empty means X-Forwarded-For.
+     */
+    string function resolveClientIp(
+        required struct headers,
+        required string remoteAddr,
+        boolean trustUpstream = false,
+        string headerName     = ""
+    ) {
+
+        var fallback = len( trim( arguments.remoteAddr ) ) ? trim( listFirst( arguments.remoteAddr ) ) : "127.0.0.1";
+
+        if ( !arguments.trustUpstream ) {
+            return fallback;
+        }
+
+        var name = len( trim( arguments.headerName ) ) ? trim( arguments.headerName ) : "X-Forwarded-For";
+        if ( !arguments.headers.keyExists( name ) || !isSimpleValue( arguments.headers[ name ] ) ) {
+            return fallback;
+        }
+
+        var forwarded = trim( listLast( arguments.headers[ name ] ) );
+        return len( forwarded ) ? forwarded : fallback;
+    }
+
+    /**
+     * getRequestContext
+     *
+     * Returns the current ColdBox request context.
+     */
+    private function getRequestContext() {
+        return requestService.getContext();
+    }
+
+}

@@ -1,0 +1,65 @@
+// The page frame around the login card: the body hook, the backdrop layer and the
+// centred column.
+//
+// Markup (layouts/Main.cfm):
+//
+//   <body class="login-theme">
+//     <div class="login-backdrop #p#-backdrop" aria-hidden="true"></div>
+//     <main class="login-shell">
+//       <div class="login-brand">…</div>
+//       <div class="#p#-card login-shell__card">
+//         <div class="#p#-card__head login-shell__head">…</div>   (in each view)
+//       </div>
+//       <div class="login-meta">…</div>
+//     </main>
+//   </body>
+//
+// The module owns positioning; a theme owns paint. Standalone, the backdrop also
+// carries the kit's `login-ambient login-ambient--center` spotlight. Under a theme
+// provider, the host skins the same element through its own `#p#-backdrop` class
+// (for CaffeineCMS, `cms-backdrop`).
+
+// The body. A stable hook for hosts and tests; it paints nothing itself.
+.login-theme {
+    min-height: 100vh;
+    min-height: 100dvh;
+}
+
+// Fixed behind everything, never in the way of a click. The kit's ambient block is
+// `position: absolute; z-index: -1`; this rule comes later in the bundle and pins the
+// layer to the viewport instead, so the glow stays put while the page scrolls.
+.login-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+}
+
+// The centred column. Sits above the backdrop.
+.login-shell {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--ntn-space-10, 40px);
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding: var(--ntn-space-8, 32px) var(--ntn-space-4, 16px);
+
+    // The card itself is a kit block (#p#-card); the module only sets its width.
+    &__card {
+        width: 100%;
+        max-width: 400px;
+
+        // Centred card headings. The views put this class beside the kit's
+        // #p#-card__head (a space-between flex row). Nesting it under the card gives it
+        // two classes of specificity, so it still wins under a theme provider, whose kit
+        // CSS loads after login.scss.
+        .login-shell__head {
+            justify-content: center;
+            text-align: center;
+        }
+    }
+}

@@ -1,0 +1,11 @@
+{
+    "migrationsDirectory": "test-harness/migrations",
+    "defaultGrammar": "SqlServerGrammar@qb",
+    "schema": "dbo",
+    "connectionInfo": {
+        "class": "${DB_CLASS}",
+        "connectionString": "${DB_CONNECTIONSTRING}",
+        "username": "${DB_USER}",
+        "password": "${DB_PASSWORD}"
+    }
+}

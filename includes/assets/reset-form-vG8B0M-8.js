@@ -1,0 +1,1 @@
+import{J as s}from"./vendor-K-8qVy6Y.js";import{d as t,e as o,t as a}from"./validatorDefaults-DCm0cMCE.js";class c{constructor(){const e=document.querySelector("#reset-form"),r=new s(e,t);r.addField("#resetEmailAddress",[{rule:"required"},{rule:"email"}],o("#resetEmailAddress")).onSuccess(()=>{HTMLFormElement.prototype.submit.call(e)}),a(r,e)}}export{c as R};

@@ -1,0 +1,69 @@
+// The kit's two typefaces, served by the module itself (no Google Fonts request).
+//
+// The Nocturne tokens name them: --ntn-font-sans is "Inter" and --ntn-font-mono is
+// "JetBrains Mono". The standalone bundle loads the kit's `nocturne.nofonts.css`, which
+// drops the kit's remote Google Fonts @import, so these rules take its place. That
+// keeps a host's Content-Security-Policy at `font-src 'self'`.
+//
+// `@font-face` is lazy: a browser downloads a file only when text renders in that
+// family, and only for characters inside its unicode-range. A host that overrides
+// --ntn-font-sans downloads nothing from here.
+//
+// The files come from the @fontsource-variable/inter and
+// @fontsource-variable/jetbrains-mono devDependencies. Vite hashes each url() into
+// includes/assets/ next to the compiled CSS, and vite.config.js makes those URLs
+// relative so they work wherever the module is mounted.
+//
+// Inter uses Fontsource's "opsz" files, which carry the optical-size axis as well as
+// weight. The kit asks for that axis: it sets `font-optical-sizing: auto`, so large
+// type switches to Inter's display cut by itself. The "wght" files would drop it.
+//
+// PATH DEPTH, and it is not what it looks like. Sass resolves each url() relative to
+// the ENTRY file (resources/scss/standalone.scss), not to this partial. So `../../`
+// means two levels up from resources/scss, which is the repo root. Counting from this
+// file's folder gives one `../` too many; the only symptom is a build warning ("didn't
+// resolve at build time") and a 404 at runtime.
+//
+// Both families are licensed under the SIL Open Font License 1.1. The license text
+// travels with each npm package. Latin and Latin Extended only; any other character
+// falls back to the next family in the token's stack.
+
+$latin: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+$latin-ext: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+
+// One variable file per subset covers every weight (Inter 100-900, JetBrains Mono 100-800).
+@font-face {
+    font-family: "Inter";
+    font-style: normal;
+    font-display: swap;
+    font-weight: 100 900;
+    src: url("../../node_modules/@fontsource-variable/inter/files/inter-latin-opsz-normal.woff2") format("woff2-variations");
+    unicode-range: $latin;
+}
+
+@font-face {
+    font-family: "Inter";
+    font-style: normal;
+    font-display: swap;
+    font-weight: 100 900;
+    src: url("../../node_modules/@fontsource-variable/inter/files/inter-latin-ext-opsz-normal.woff2") format("woff2-variations");
+    unicode-range: $latin-ext;
+}
+
+@font-face {
+    font-family: "JetBrains Mono";
+    font-style: normal;
+    font-display: swap;
+    font-weight: 100 800;
+    src: url("../../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
+    unicode-range: $latin;
+}
+
+@font-face {
+    font-family: "JetBrains Mono";
+    font-style: normal;
+    font-display: swap;
+    font-weight: 100 800;
+    src: url("../../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-ext-wght-normal.woff2") format("woff2-variations");
+    unicode-range: $latin-ext;
+}

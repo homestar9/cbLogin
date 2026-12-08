@@ -1,0 +1,36 @@
+// The logo above the card: the host's image (settings.styling.logo or a theme
+// provider's logo) or, when there is none, the module's shield mark.
+//
+//   <div class="login-brand">
+//     <img class="login-brand__logo" src="…" alt="">
+//   </div>
+//
+//   <div class="login-brand" aria-hidden="true">
+//     <span class="login-brand__mark"><svg class="login-svg login-svg--lg">…</svg></span>
+//   </div>
+
+.login-brand {
+    display: flex;
+    justify-content: center;
+
+    &__logo {
+        display: block;
+        max-width: 100%;
+        max-height: 64px;
+        height: auto;
+    }
+
+    // Drawn like the kit's sidebar brand mark (an accent gradient tile with the
+    // accent's ink on it), at sign-in size.
+    &__mark {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 52px;
+        height: 52px;
+        border-radius: var(--ntn-radius-xl, 14px);
+        color: var(--ntn-accent-fg, #fff);
+        background: linear-gradient(140deg, var(--ntn-accent-600, #5b4fd6), var(--ntn-accent-400, #8f84f7));
+        box-shadow: 0 10px 30px -10px var(--ntn-accent-glow, rgba(110, 96, 240, 0.55));
+    }
+}
