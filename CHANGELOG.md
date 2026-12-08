@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-08
+
 The module is now open source under the MIT License and is published on
 ForgeBox as `cblogin`. The old private package, `login@homestar9`, gets no
 further releases. This is a breaking release: the module's name changed from
