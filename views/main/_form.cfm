@@ -1,5 +1,6 @@
 <cfscript>
 param args.dualForm = true; // when true, the reset link swaps to the reset panel on this page
+param prc.passkeysEnabled = false; // set by Main.index; adds the `webauthn` autofill token
 
 // Kit blocks take the active class prefix (login- standalone, the host's under a theme
 // provider). Always write them #p#-name: it is the one form the PurgeCSS build can see.
@@ -37,7 +38,7 @@ p = prc.theme.prefix;
                             name="username"
                             value="#encodeForHtmlAttribute( rc.username )#"
                             placeholder="#len( prc.settings.username.placeholder ) ? encodeForHtmlAttribute( prc.settings.username.placeholder ) : ' '#"
-                            autocomplete="#encodeForHtmlAttribute( prc.settings.username.autocomplete )#"
+                            autocomplete="#encodeForHtmlAttribute( prc.passkeysEnabled ? trim( prc.settings.username.autocomplete & ' webauthn' ) : prc.settings.username.autocomplete )#"
                             data-type="#encodeForHtmlAttribute( prc.settings.username.type )#"
                             aria-describedby="username-error"
                         />

@@ -19,8 +19,8 @@ The human check runs in `BaseHandler.verifyHumanOrFail()`, after `validateOrFail
 
 | Name | Announced | Data |
 | --- | --- | --- |
-| `onLoginSecurityCheck` | Every login, reset and update preHandler | `{}` |
-| `onLoginAttempt` | After every login submit and every wrong 2FA code | `{ username, success, message }` |
+| `onLoginSecurityCheck` | Every login, reset, update and passkey preHandler | `{}` |
+| `onLoginAttempt` | After every login submit, every wrong 2FA code and every passkey sign-in (username `""` when refused) | `{ username, success, message }` |
 | `onPasswordResetAttempt` | After every reset request | `{ emailAddress, success: false, message }` |
 | `onPasswordUpdateAttempt` | After a reset-key failure or a successful update | `{ emailAddress, success, message }` |
 | `onLogOut` | On logout | `{ username, success, message }` |
@@ -45,6 +45,10 @@ It runs on every `/login/` request, GET and POST, and stores the result of one `
 - A wrong code IS announced as a failed `onLoginAttempt`. A provider error or a failed `sendCode()` is not, so an outage cannot block honest users.
 - Ask the provider for methods on every code-page request. Accept a posted `methodId` only if it is in that fresh list.
 - A logged-in visitor on the code page has the pending login cleared, so a stale pending login for user A cannot replace user B's session.
+
+## Passkeys
+
+`Passkeys.options` (POST) returns JSON options and is never an attempt. `Passkeys.index` (POST) checks the credential (16 KB cap, `type`, `id == rawId`), then `verifyPasskey()`, then `completeLogin( user, { via: "passkey" } )`. `passkeyRejected` is a failed `onLoginAttempt`; `passkeyUnavailable` is not counted. Show one generic message for every refusal. No human check on this path, on purpose. The target goes through `resolveRedirectTarget()`.
 
 ## Already-logged-in panel
 

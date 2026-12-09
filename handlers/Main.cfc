@@ -36,6 +36,9 @@ component
 
         prc.pageTitle = settings.login.title;
         prc.scripts.append( "resources/js/main-index.js" );
+        // Shows the passkey button (views/main/_passkey.cfm). The challenge itself is
+        // issued later, by a POST to Passkeys.options, when the script asks for it.
+        prc.passkeysEnabled = loginService.hasPasskeyProvider();
 
         // Prepare the Continue button for an authenticated visitor.
         // An empty URL hides the button.

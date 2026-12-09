@@ -22,6 +22,12 @@ component {
         newRoute( "/two-factor/:anything" ).to( "errors.onMissingPage" );
         newRoute( "/two-factor/" ).to( "twoFactor.index" );
 
+        // passkey sign-in: the challenge (JSON) and the sign-in POST
+        newRoute( "/passkey/options/:anything" ).to( "errors.onMissingPage" );
+        newRoute( "/passkey/options/" ).to( "passkeys.options" );
+        newRoute( "/passkey/:anything" ).to( "errors.onMissingPage" );
+        newRoute( "/passkey/" ).to( "passkeys.index" );
+
         // catch all for missing pages
         newRoute( "/:anything" ).to( "errors.onMissingPage" );
 

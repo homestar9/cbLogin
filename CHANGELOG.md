@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Passkey sign-in (LOGIN-5).** Set `passkeys.provider` to a host component
+  that implements the new `cblogin.interfaces.IPasskeyProvider`. The login page
+  then shows a "Sign in with a passkey" button and offers passkeys in the
+  username field's autofill. New routes `/login/passkey/options/` and
+  `/login/passkey/` (both POST only), a new view key `views.mainPasskey`, a
+  `MockPasskeyProvider` and an `IPasskeyProviderComplianceTest`. A refused
+  passkey counts as a failed login attempt. A passkey sign-in never asks for a
+  two-factor code, because the provider must require user verification. See
+  "Passkeys" in `docs/configuration.md`.
+- The test harness runs passkeys through the real
+  [cbpasskeys](https://github.com/robertz/cbpasskeys) verifier (test-only,
+  pinned exactly), with the published adapter, a reference enrolment page at
+  `/account/passkeys`, a `CbPasskeysProviderComplianceTest` with real
+  signatures, and a browser round trip on a virtual authenticator.
+
+### Changed
+
+- The login page's username field gets the `webauthn` autocomplete token after
+  the configured one while passkeys are on.
+
 ## [4.0.0] - 2026-12-08
 
 The module is now open source under the MIT License and is published on

@@ -1,5 +1,6 @@
 <cfscript>
 param args.dualForm = true; // whether we show password reset and login on the same form
+param prc.passkeysEnabled = false; // set by Main.index when `passkeys.provider` is set
 </cfscript>
 <cfoutput>
 
@@ -17,6 +18,10 @@ param args.dualForm = true; // whether we show password reset and login on the s
                     "dualForm": args.dualForm
                 }
             )#
+            <!--- Outside mainForm, so a host that shadows the form keeps the passkey button. --->
+            <cfif prc.passkeysEnabled>
+                #view( view = prc.viewConfig.mainPasskey )#
+            </cfif>
         </div>
 
         <cfif args.dualForm>

@@ -4,6 +4,7 @@
 import panelSwap from './components/panelSwap';
 import LoginForm from './components/login-form';
 import ResetForm from './components/reset-form';
+import passkey from './components/passkey';
 
 panelSwap();
 
@@ -15,3 +16,6 @@ if ( document.querySelector( '#login-form' ) ) {
 if ( document.querySelector( '#reset-form' ) ) {
     new ResetForm();
 }
+
+// Passkey sign-in, only when the server rendered the passkey block (views/main/_passkey.cfm).
+passkey();

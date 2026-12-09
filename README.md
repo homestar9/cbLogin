@@ -1,5 +1,7 @@
 # cbLogin
 
+![cbLogin Logo](https://github.com/homestar9/cblogin/blob/master/cblogin-logo.webp?raw=true)
+
 cbLogin is a ColdBox module that adds a ready-to-use login screen and password
 reset flow to an existing application. It uses
 [cbAuth](https://forgebox.io/view/cbauth) to verify credentials while your
@@ -15,6 +17,8 @@ The module gives you:
 - Optional remember-me and human verification
 - An optional two-factor step (authenticator app, text message, or email codes
   from a provider you supply)
+- Optional passkey sign-in (fingerprint, face or device PIN), checked by a
+  provider you supply
 - A ready-made look built on the Nocturne UI kit, in light, dark, or automatic
   color mode, with palettes, a brand color, and room for your own theme
 
@@ -51,9 +55,6 @@ You should have:
 - SMTP or another cbMailServices provider if you want password resets
 
 ## Install
-
-Upgrading from `login@homestar9` 3.x? See "Upgrading from 3.x" in the
-[changelog](CHANGELOG.md).
 
 Run these commands from the root of your ColdBox application:
 
@@ -596,6 +597,8 @@ Check the following:
 | `/login/update/` | Choose a new password | POST |
 | `/login/two-factor/` | Enter a two-factor code (only when a provider is configured) | POST |
 | `/login/two-factor/send/` | Send a new code or switch method | POST only |
+| `/login/passkey/options/` | Get a passkey challenge (only when a provider is configured) | POST only |
+| `/login/passkey/` | Sign in with a passkey | POST only |
 | `/login/logout/` | Log out | POST only |
 
 Extra path segments are rejected. Send request values through query parameters
@@ -749,6 +752,28 @@ codes it sends. See
 [Two-factor authentication](docs/configuration.md#two-factor-authentication)
 for the full contract and a starting example.
 
+### Add passkey sign-in
+
+A passkey lets a user sign in with a fingerprint, face or device PIN. The module
+shows the button, issues the challenge and finishes the login. Your application
+supplies a provider that checks the passkey, plus the account page where a user
+adds one.
+
+```cfc
+"cblogin": {
+    "passkeys": {
+        "provider": "PasskeyProvider@myapp"
+    }
+}
+```
+
+The provider implements `cblogin.interfaces.IPasskeyProvider`, which has two
+methods: build sign-in options and check a passkey. We recommend the
+`cbpasskeys` module for the checking, with a short adapter. **Nobody can sign in
+with a passkey until you build the page where users add one.** See
+[Passkeys](docs/configuration.md#passkeys) for the adapter, the settings and
+the provider's duties.
+
 ## Troubleshooting
 
 | Problem | What to check |
@@ -765,6 +790,7 @@ for the full contract and a starting example.
 | Reset emails link to the wrong host | Set `email.linkBaseUrl`. See [Protect reset links](docs/configuration.md#protect-reset-links). |
 | Remember-me stopped working | Check the error log for `login: remember-me` entries. Other module features keep working while the service is down. |
 | Nobody can log in after adding a two-factor provider | The provider is failing, and a failing provider refuses every login on purpose. Check the error log for `login: the two-factor provider` entries. Set `twoFactor.provider` to an empty string to let people in while you fix it. |
+| The passkey button never appears | `passkeys.provider` is empty, the browser does not support passkeys, or the provider fails while building options. Check the error log for `login: the passkey provider` entries. |
 | The code page sends users back to the login form | The password step expired (`twoFactor.pendingSeconds`, 5 minutes by default) or the session was lost. The user logs in again. |
 | Captcha widget never appears | Your application's `Content-Security-Policy` needs a `frame-src` entry for your provider. See [Response security headers](docs/configuration.md#response-security-headers). |
 | Two security headers with the same name | Your application and the login module are both sending it. Set the matching `securityHeaders` value to an empty string. |

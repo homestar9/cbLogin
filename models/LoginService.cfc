@@ -19,6 +19,11 @@ component
     // Session key of the pending two-factor login (see getPendingTwoFactor()).
     variables.PENDING_TWO_FACTOR_KEY = "login__pendingTwoFactor";
 
+    // Session key of the open passkey challenges, and how many may be open at once
+    // (see rememberPasskeyChallenge()).
+    variables.PASSKEY_CHALLENGES_KEY  = "login__passkeyChallenges";
+    variables.PASSKEY_CHALLENGE_LIMIT = 5;
+
 
     /**
      * authenticate
@@ -72,8 +77,8 @@ component
      * completeLogin
      *
      * The shared exit for a login that was proven some other way than cbAuth's
-     * own `authenticate()`: today the two-factor code page, later SSO and
-     * passkeys. It applies the host's `canAuthenticate()` rule, starts the
+     * own `authenticate()`: today the two-factor code page and passkey
+     * sign-in, later SSO. It applies the host's `canAuthenticate()` rule, starts the
      * cbAuth session, saves a remember-me token when asked, and clears any
      * pending two-factor login.
      *
@@ -85,7 +90,7 @@ component
      *
      * @user    The user to log in (the host's User object).
      * @context Details of this login. `via` names the way in ("password",
-     *          later "sso" or "passkey"). `rememberMe` true saves a token.
+     *          "passkey", later "sso"). `rememberMe` true saves a token.
      */
     void function completeLogin( required any user, struct context = {} ) {
 
@@ -398,6 +403,262 @@ component
             message = "A second login step is required."
         );
 
+    }
+
+
+    /**
+     * hasPasskeyProvider
+     *
+     * Returns true when the host named a provider in `passkeys.provider`.
+     */
+    boolean function hasPasskeyProvider() {
+        return len( trim( settings.passkeys.provider ) ) > 0;
+    }
+
+
+    /**
+     * issuePasskeyOptions
+     *
+     * Asks the provider for sign-in options and remembers their challenge in
+     * the session, so `verifyPasskey()` can accept it once. Returns `{}` when
+     * passkeys are off or the provider fails.
+     *
+     * FAILS SOFT. A broken provider here only hides the passkey button: the
+     * password form must keep working. Verifying fails closed instead.
+     */
+    struct function issuePasskeyOptions() {
+
+        if ( !hasPasskeyProvider() ) {
+            return {};
+        }
+
+        var options = "";
+
+        try {
+            options = getPasskeyProvider().getAuthenticationOptions();
+        } catch ( any e ) {
+            logger.error(
+                "login: the passkey provider '#settings.passkeys.provider#' failed in getAuthenticationOptions(); the passkey button was hidden. Cause: #e.type# - #e.message#",
+                e
+            );
+            return {};
+        }
+
+        if (
+            isNull( options ) ||
+            !isStruct( options ) ||
+            !options.keyExists( "challenge" ) ||
+            !isValidPasskeyChallenge( options.challenge )
+        ) {
+            logger.error( "login: the passkey provider '#settings.passkeys.provider#' returned options without a base64url challenge; the passkey button was hidden." );
+            return {};
+        }
+
+        rememberPasskeyChallenge( options.challenge );
+
+        return options;
+
+    }
+
+
+    /**
+     * verifyPasskey
+     *
+     * Checks a passkey sign-in and returns the user it belongs to. Nobody is
+     * logged in here; the caller finishes through `completeLogin()`.
+     *
+     * The challenge is removed BEFORE the provider is asked, so it is single
+     * use whatever the provider does. A sign-in without user verification is
+     * refused: a passkey login skips the two-factor step, so it must already
+     * be two factors (the device plus a PIN or biometric).
+     *
+     * Throws `passkeyRejected` (counts as a failed attempt; the message is the
+     * reason, for the audit log only) or `passkeyUnavailable` (the provider is
+     * broken; not counted). A deleted user is a rejection, like a bad signature.
+     *
+     * @credential The browser's PublicKeyCredential as JSON (already checked for shape).
+     * @challenge  The challenge the page was given for this attempt.
+     */
+    any function verifyPasskey( required struct credential, required string challenge ) {
+
+        if ( !takePasskeyChallenge( arguments.challenge ) ) {
+            throwPasskeyRejected( "Passkey challenge unknown or expired" );
+        }
+
+        var result = "";
+
+        try {
+            result = getPasskeyProvider().verifyAuthentication( arguments.credential, arguments.challenge );
+        } catch ( any e ) {
+            logger.error(
+                "login: the passkey provider '#settings.passkeys.provider#' failed in verifyAuthentication(); the sign-in was refused. Cause: #e.type# - #e.message#",
+                e
+            );
+            throw( type = "passkeyUnavailable", message = "The passkey provider failed." );
+        }
+
+        if (
+            isNull( result ) ||
+            !isStruct( result ) ||
+            !result.keyExists( "verified" ) || !isBoolean( result.verified ) ||
+            !result.keyExists( "userVerified" ) || !isBoolean( result.userVerified ) ||
+            !result.keyExists( "userId" ) || !isSimpleValue( result.userId )
+        ) {
+            logger.error( "login: the passkey provider '#settings.passkeys.provider#' returned a malformed result from verifyAuthentication(); the sign-in was refused." );
+            throw( type = "passkeyUnavailable", message = "The passkey provider returned a malformed result." );
+        }
+
+        if ( !result.verified ) {
+            var reason = ( result.keyExists( "reason" ) && isSimpleValue( result.reason ) && len( trim( result.reason ) ) )
+                ? left( trim( result.reason ), 200 )
+                : "rejected";
+            throwPasskeyRejected( "Passkey rejected: #reason#" );
+        }
+
+        if ( !result.userVerified ) {
+            throwPasskeyRejected( "Passkey rejected: user verification missing" );
+        }
+
+        if ( !len( trim( result.userId ) ) ) {
+            throwPasskeyRejected( "Passkey rejected: no user id" );
+        }
+
+        var user = getUserService().retrieveUserById( trim( result.userId ) );
+
+        if ( isNull( user ) || !user.isLoaded() ) {
+            throwPasskeyRejected( "Passkey rejected: the credential's user no longer exists" );
+        }
+
+        return user;
+
+    }
+
+
+    /**
+     * isValidPasskeyChallenge
+     *
+     * Returns true for a base64url string of a sensible length. Used on the
+     * provider's options and on the challenge a browser posts back.
+     *
+     * @challenge The value to check.
+     */
+    boolean function isValidPasskeyChallenge( required any challenge ) {
+        return isSimpleValue( arguments.challenge )
+            && reFind( "^[A-Za-z0-9_-]{16,512}$", arguments.challenge ) > 0;
+    }
+
+
+    /**
+     * rememberPasskeyChallenge
+     *
+     * Adds a challenge to the session's list of open ones. Several stay open
+     * at once, so a second tab or a page restored by the back button still
+     * works. The list is capped; the oldest drop out first.
+     *
+     * Stored as an array of `{ challenge, expiresAt }` rather than a struct
+     * keyed by challenge, because struct keys are case-insensitive and a
+     * base64url challenge is not.
+     *
+     * @challenge The base64url challenge to remember.
+     */
+    private void function rememberPasskeyChallenge( required string challenge ) {
+
+        var open = getOpenPasskeyChallenges();
+
+        open.append( {
+            "challenge" : arguments.challenge,
+            "expiresAt" : epochSeconds() + settings.passkeys.pendingSeconds
+        } );
+
+        while ( open.len() > variables.PASSKEY_CHALLENGE_LIMIT ) {
+            open.deleteAt( 1 );
+        }
+
+        // Always write back: only a plain session scope keeps arrays by reference.
+        getPendingStorage().set( variables.PASSKEY_CHALLENGES_KEY, open );
+
+    }
+
+
+    /**
+     * takePasskeyChallenge
+     *
+     * Removes a challenge from the open list and returns true when it was
+     * there and had not expired. Compared case-sensitively.
+     *
+     * @challenge The challenge the browser posted back.
+     */
+    private boolean function takePasskeyChallenge( required string challenge ) {
+
+        if ( !isValidPasskeyChallenge( arguments.challenge ) ) {
+            return false;
+        }
+
+        var open  = getOpenPasskeyChallenges();
+        var found = false;
+        var kept  = [];
+
+        for ( var item in open ) {
+            if ( !found && compare( item.challenge, arguments.challenge ) == 0 ) {
+                found = true;
+            } else {
+                kept.append( item );
+            }
+        }
+
+        getPendingStorage().set( variables.PASSKEY_CHALLENGES_KEY, kept );
+
+        return found;
+
+    }
+
+
+    /**
+     * getOpenPasskeyChallenges
+     *
+     * Returns the session's open challenges that have not expired, dropping
+     * anything malformed.
+     */
+    private array function getOpenPasskeyChallenges() {
+
+        var stored = getPendingStorage().get( variables.PASSKEY_CHALLENGES_KEY, [] );
+        var now    = epochSeconds();
+
+        if ( isNull( stored ) || !isArray( stored ) ) {
+            return [];
+        }
+
+        return stored.filter( function( item ) {
+            return isStruct( item )
+                && item.keyExists( "challenge" ) && isSimpleValue( item.challenge )
+                && item.keyExists( "expiresAt" ) && isNumeric( item.expiresAt )
+                && item.expiresAt > now;
+        } );
+
+    }
+
+
+    /**
+     * throwPasskeyRejected
+     *
+     * Throws `passkeyRejected` with the reason as its message. A bare type on
+     * purpose: `catch( passkeyRejected e )` would not match a dotted one.
+     *
+     * @reason Why the sign-in was refused, for the audit log only.
+     */
+    private void function throwPasskeyRejected( required string reason ) {
+        throw( type = "passkeyRejected", message = arguments.reason );
+    }
+
+
+    /**
+     * getPasskeyProvider
+     *
+     * Returns the host's passkey provider. Callers wrap this in a try:
+     * WireBox throws when the configured name cannot be found.
+     */
+    private any function getPasskeyProvider() {
+        return wirebox.getInstance( settings.passkeys.provider );
     }
 
 

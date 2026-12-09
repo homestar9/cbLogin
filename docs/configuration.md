@@ -327,7 +327,7 @@ component implements="cblogin.interfaces.ITwoFactorProvider" singleton {
      * Return an empty array for a user who has not turned 2FA on.
      *
      * @user    The user who just entered a correct password.
-     * @context How the user got this far. `via` is "password".
+     * @context How the user got this far. `via` is "password" (a passkey sign-in never asks).
      */
     array function getMethods( required any user, required struct context ) {
         if ( !arguments.user.hasTwoFactor() ) {
@@ -438,6 +438,157 @@ own test suite. It checks the lockout and the send limit against your provider.
   on each login while a provider is set.
 - **Server-side sessions.** The pending login is kept in the same session
   storage cbAuth uses. Do not point cbAuth at cookie storage.
+- **A passkey sign-in never asks for a code.** The module requires the passkey
+  to verify the user (a PIN or biometric), so it is already two factors.
+  `getMethods()` is not called for it. `via` is always "password" today.
+
+## Passkeys
+
+A passkey lets a user sign in with a fingerprint, face or device PIN instead of
+a password. It is off by default.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `passkeys.provider` | Empty | WireBox name of your `IPasskeyProvider`. Empty means no passkey button. |
+| `passkeys.pendingSeconds` | `300` | How long an issued challenge stays valid. |
+
+### Who does what
+
+- **The login module** shows a "Sign in with a passkey" button under the login
+  form, offers passkeys in the username field's autofill list, issues each
+  challenge, and finishes the login at `/login/passkey/`. Throttling, audit,
+  remember-me and the return target work as they do for a password.
+- **Your provider** checks the passkey (the WebAuthn signature, origin and
+  counter) and knows which user each passkey belongs to.
+- **Your application** stores each user's passkeys and provides the account
+  page where a user adds or removes one. **Nobody can sign in with a passkey
+  until you build that page.** The module never registers a passkey.
+
+The module ships no production provider. We recommend the
+[cbpasskeys](https://forgebox.io/view/cbpasskeys) module as the verifier, with
+the small adapter below. It runs on Adobe 2023, Lucee 6 and BoxLang 1 (BoxLang
+needs the `bx-compat-cfml` module).
+
+### Write a provider
+
+Create a singleton that implements `cblogin.interfaces.IPasskeyProvider`. This
+adapter wraps cbpasskeys:
+
+```cfc
+component implements="cblogin.interfaces.IPasskeyProvider" singleton {
+
+    property name="relyingParty" inject="RelyingParty@cbpasskeys";
+
+    /**
+     * Usernameless sign-in options with a fresh challenge.
+     * cbLogin keeps the challenge itself, so the scratch struct is thrown away.
+     */
+    struct function getAuthenticationOptions() {
+        return relyingParty.signInOptions( {} );
+    }
+
+    /**
+     * Checks a passkey against the challenge cbLogin issued.
+     *
+     * @credential        The browser's PublicKeyCredential as JSON.
+     * @expectedChallenge The challenge cbLogin issued (already removed from its session list).
+     */
+    struct function verifyAuthentication( required struct credential, required string expectedChallenge ) {
+
+        // cbpasskeys reads the challenge from a session struct, so hand it one
+        // that holds only the challenge cbLogin expects.
+        var sessionData = { "passkeyChallenge" : { "sign-in" : {
+            "value"   : arguments.expectedChallenge,
+            "purpose" : "sign-in",
+            "userId"  : "",
+            "expires" : createObject( "java", "java.lang.System" ).currentTimeMillis() + 60000
+        } } };
+
+        var response = arguments.credential.response;
+
+        try {
+            var result = relyingParty.verify( sessionData, {
+                "id"                : arguments.credential.id,
+                "clientDataJSON"    : response.clientDataJSON,
+                "authenticatorData" : response.authenticatorData,
+                "signature"         : response.signature,
+                "userHandle"        : response.keyExists( "userHandle" ) && !isNull( response.userHandle ) ? response.userHandle : ""
+            } );
+            return { "verified" : true, "userId" : result.userId, "userVerified" : result.userVerified, "reason" : "" };
+        } catch ( "Passkeys.Invalid" e ) {
+            // A refused passkey. The message goes to the audit log only.
+            return { "verified" : false, "userId" : "", "userVerified" : false, "reason" : e.message };
+        }
+        // Anything else propagates: cbLogin treats it as an outage.
+    }
+
+}
+```
+
+Configure cbpasskeys for your site. Set these from configuration, never from
+the request:
+
+```cfc
+moduleSettings = {
+    cbpasskeys = {
+        rpId             = "example.com",              // your domain; see the warning below
+        rpName           = "Example",
+        origins          = [ "https://example.com" ],  // list every origin explicitly
+        userVerification = "required",                 // cbLogin refuses a sign-in without it
+        residentKey      = "required",                 // needed for usernameless sign-in
+        store            = { datasource = "myapp" }
+    },
+    cblogin = {
+        passkeys = { provider = "PasskeyProvider@myapp" }
+    }
+};
+```
+
+Build your enrolment page with cbpasskeys' `registrationOptions()` and
+`register()` and its `client/passkeys.js`. Protect the page like any other
+account page (a cbSecurity rule, for example). The test harness has a working
+example: `test-harness/handlers/Account.cfc`, its view and
+`test-harness/includes/account-passkeys.js`.
+
+### What your provider must do
+
+- **Take `rpId` and the allowed origins from configuration.** Never derive them
+  from the Host or X-Forwarded-Host header, which a client can forge.
+- **Pick `rpId` once.** Every passkey is bound to it. Changing your domain later
+  means every user must add their passkey again.
+- **Require user verification**, both when a passkey is added and when it is
+  used. cbLogin refuses a sign-in that does not report `userVerified: true`.
+- **Return an empty `allowCredentials`**, so the options never name a user.
+- **Return `verified: false` for a refused passkey and throw only when broken.**
+  The first counts as a failed login attempt. The second refuses the login
+  without counting it.
+
+Copy `IPasskeyProviderComplianceTest` from the module's test harness into your
+own test suite and override its helpers to point at your provider.
+
+### How it behaves
+
+- **The button appears only when it can work.** It is hidden until the browser
+  shows it supports passkeys, so a visitor without JavaScript or WebAuthn just
+  sees the password form.
+- **Each attempt gets its own challenge.** The page asks
+  `/login/passkey/options/` (POST) for one when the user clicks or when
+  autofill starts. A challenge works once. Up to five can be open per session,
+  so several tabs work.
+- **A refused passkey counts as a failed login attempt.** The visitor sees one
+  message for every reason, so nothing reveals whether an account exists. The
+  reason (for example "bad signature") goes to the audit log.
+- **A cancelled prompt is not an attempt.** Nothing is sent to the server.
+- **A provider that fails while building options hides the button.** The
+  password form keeps working. One that fails while checking a passkey refuses
+  that sign-in and does not count it against the visitor.
+- **No two-factor code and no human check.** A verified passkey is already two
+  factors, and it cannot be guessed. The IP block still applies.
+- **Remember-me works.** The checkbox on the login form applies to a passkey
+  sign-in too.
+- **Cross-site requests.** A forged POST cannot sign anyone in, because the
+  passkey signs a challenge kept in the visitor's own session. Install
+  OriginGuard to refuse such requests outright.
 
 ## Response security headers
 
@@ -910,6 +1061,7 @@ Available keys and defaults:
 | `views.resetForm` | `reset/_form` |
 | `views.updateIndex` | `update/index` |
 | `views.twoFactorIndex` | `twofactor/index` |
+| `views.mainPasskey` | `main/_passkey` |
 | `views.errorsOnBlockedRequest` | `errors/onBlockedRequest` |
 | `views.errorsOnMissingPage` | `errors/onMissingPage` |
 | `views.emailReset` | `emails/passwordReset` |
@@ -963,8 +1115,8 @@ The module announces six events. Listen for any of them in your own interceptor.
 
 | Name | When it fires | Data | Typical use |
 | --- | --- | --- | --- |
-| `onLoginSecurityCheck` | Before every login, reset and update page | `{}` | Add your own request gates, such as a geo block or maintenance mode. |
-| `onLoginAttempt` | After every login submit, and after every wrong two-factor code | `{ username, success, message }` | Notify on suspicious activity. |
+| `onLoginSecurityCheck` | Before every login, reset, update and passkey request | `{}` | Add your own request gates, such as a geo block or maintenance mode. |
+| `onLoginAttempt` | After every login submit, every wrong two-factor code and every passkey sign-in. `username` is empty for a refused passkey | `{ username, success, message }` | Notify on suspicious activity. |
 | `onPasswordResetAttempt` | After every reset request, including one that failed validation or the human check. `success` is always `false`, so reset emails are throttled like failed logins | `{ emailAddress, success, message }` | Audit, or rate-limit by email address. |
 | `onPasswordUpdateAttempt` | After a reset-key failure or a successful password update | `{ emailAddress, success, message }` | Audit, or force a fresh two-factor enrolment. |
 | `onLogOut` | When a visitor logs out | `{ username, success, message }` | Clean up session-scoped state. |
