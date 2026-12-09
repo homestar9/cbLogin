@@ -161,14 +161,12 @@ showBadge = structKeyExists( styling, "showBadge" ) && styling.showBadge;
                     <img src="#encodeForHtmlAttribute( theme.logo )#" alt="" class="login-brand__logo">
                 </div>
             <cfelse>
+                <!--- The module's own logo, one image per colour mode. Both are sent and CSS
+                      shows the one matching data-theme (see login/_brand.scss), so the
+                      mode toggle swaps them without a reload. --->
                 <div class="login-brand" aria-hidden="true">
-                    <span class="login-brand__mark">
-                        <svg class="login-svg login-svg--lg" viewBox="0 0 24 24" fill="none"
-                            stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3Z" opacity="0.9" />
-                            <path d="m9 12 2 2 4-4" />
-                        </svg>
-                    </span>
+                    <img src="#encodeForHtmlAttribute( prc.root & '/includes/images/cblogin-logo-light.webp' )#" alt="" class="login-brand__logo login-brand__logo--light">
+                    <img src="#encodeForHtmlAttribute( prc.root & '/includes/images/cblogin-logo-dark.webp' )#" alt="" class="login-brand__logo login-brand__logo--dark">
                 </div>
             </cfif>
 

@@ -1582,7 +1582,7 @@ component
      *                    the host's string never reaches the page.
      *   headMarkup     - Raw head markup from a provider ("" here).
      *   htmlAttributes - Extra `<html>` attributes from a provider ({} here).
-     *   logo           - Logo URL for the brand area ("" = the module's shield).
+     *   logo           - Logo URL for the brand area ("" = the module's own light and dark logos).
      *
      * With a provider theme (see `ILoginThemeProvider`), the result is passed through
      * `mergeProviderTheme()`, which validates the provider's values over these.

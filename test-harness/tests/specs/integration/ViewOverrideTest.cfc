@@ -242,9 +242,17 @@ component extends="tests.resources.BaseIntegrationSpec" appMapping="root" {
                     expect( img.first().hasAttr( "onerror" ) ).toBeFalse();
                 } );
 
-                it( "renders the shield mark when no logo is set", function() {
+                it( "renders the module's light and dark logos when no logo is set", function() {
                     var doc = parseHtml( renderWith() );
-                    expect( doc.select( ".login-brand__mark svg" ).len() ).toBe( 1 );
+
+                    expect( doc.select( "img.login-brand__logo--light" ).attr( "src" ) ).toInclude( "/includes/images/cblogin-logo-light.webp" );
+                    expect( doc.select( "img.login-brand__logo--dark" ).attr( "src" ) ).toInclude( "/includes/images/cblogin-logo-dark.webp" );
+                } );
+
+                it( "renders only the host logo when settings.styling.logo is set", function() {
+                    var doc = parseHtml( renderWith( { logo: "/images/host-logo.png" } ) );
+
+                    expect( doc.select( "img.login-brand__logo--light, img.login-brand__logo--dark" ).len() ).toBe( 0 );
                 } );
 
             } );

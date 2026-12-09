@@ -35,6 +35,8 @@ name**. That is why the badge is `login-meta` (the kit has `badge`) and the SVG 
 - Read only the kit's semantic `--ntn-*` tokens, each with a plain fallback, so the frame still
   lays out under a provider whose CSS is not Nocturne.
 - No raw theme colours and no `[data-theme]` selectors. Light and dark come from the tokens.
+  The one exception is the default logo swap in `login/_brand.scss`: tokens cannot choose
+  between two image files.
 - Use `@use`, never `@import`.
 - `url()` paths resolve relative to the entry file (`standalone.scss`), not the partial. See the
   note at the top of `login/_fonts.scss`.
