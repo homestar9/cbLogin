@@ -48,7 +48,8 @@
 		"login-backdrop",
 		"login-brand",
 		"login-brand__logo",
-		"login-brand__mark",
+		"login-brand__logo--dark",
+		"login-brand__logo--light",
 		"login-buttons",
 		"login-captcha-wrapper",
 		"login-messages",
@@ -59,7 +60,6 @@
 		"login-shell__head",
 		"login-sso",
 		"login-svg",
-		"login-svg--lg",
 		"login-svg--sm",
 		"login-svg--xs",
 		"login-theme"

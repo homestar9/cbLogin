@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The default logo above the login card is now the cbLogin logo, in a light and
+  a dark version (`includes/images/cblogin-logo-light.webp`, `-dark.webp`) that
+  follow the colour mode, instead of the shield on an accent tile.
+  `styling.logo` still replaces it.
 - The login page's username field gets the `webauthn` autocomplete token after
   the configured one while passkeys are on.
 
