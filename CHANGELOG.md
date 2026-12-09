@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Passkeys" in `docs/configuration.md`.
 - The test harness runs passkeys through the real
   [cbpasskeys](https://github.com/robertz/cbpasskeys) verifier (test-only,
-  pinned exactly), with the published adapter, a reference enrolment page at
+  pinned exactly to 0.3.0), with the published adapter, a reference enrolment page at
   `/account/passkeys`, a `CbPasskeysProviderComplianceTest` with real
   signatures, and a browser round trip on a virtual authenticator.
 - **Single sign-on (LOGIN-6).** Set `sso.provider` to a host component that

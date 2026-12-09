@@ -114,6 +114,13 @@
                 passkeys = {
                     provider = "CbPasskeysProvider"
                 },
+                // Shows a "Sign in with Mock ID SSO" button. The mock sends the browser to
+                // a fake host (idp.example.test); finish by hand with
+                // /login/sso/callback/?state=<state from that URL>&code=good.
+                // models/testing/MockSsoProvider.cfc lists the other codes.
+                sso = {
+                    provider = "MockSsoProvider@cblogin"
+                },
                 errors = {
                     onInvalidRoute = "main.notFound" 
                 }

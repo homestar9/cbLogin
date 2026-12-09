@@ -12,7 +12,7 @@
         "cbjsoup":"^1.1.0",
         "cbsecurity":"^3.4.1+2",
         "qb":"^13.0.0",
-        "cbpasskeys":"0.2.0"
+        "cbpasskeys":"0.3.0"
     },
     "installPaths":{
         "coldbox":"coldbox/",

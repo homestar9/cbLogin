@@ -2,8 +2,9 @@
  * SsoTest
  *
  * Single sign-on, end to end through the Sso handler, against
- * `MockSsoProvider@cblogin`. The harness leaves `sso.provider` empty; these
- * specs switch it on and put it back after each spec.
+ * `MockSsoProvider@cblogin`. The harness config already names that mock, but
+ * these specs set it themselves and put the old value back after each spec,
+ * so they do not depend on the harness config.
  *
  * The mock decides by the callback's `code`: "good" is harness user 1
  * (admin@domain.com), "twofactor" is harness user 3 (who has 2FA), "outage"
@@ -21,7 +22,7 @@ component extends="tests.resources.BaseIntegrationSpec" appMapping="root" {
     }
 
     /**
-     * Posts the "Sign in with Mock ID" button and returns the event and the
+     * Posts the "Sign in with Mock ID SSO" button and returns the event and the
      * pending sign-in it stored.
      *
      * @target The return target to post.
@@ -83,7 +84,7 @@ component extends="tests.resources.BaseIntegrationSpec" appMapping="root" {
                     var doc   = parseHtml( event.getRenderedContent() );
 
                     expect( doc.select( '[data-testid="login-sso"]' ).len() ).toBe( 1 );
-                    expect( doc.select( '[data-testid="login-sso-mock"]' ).text() ).toBe( "Sign in with Mock ID" );
+                    expect( doc.select( '[data-testid="login-sso-mock"]' ).text() ).toBe( "Sign in with Mock ID SSO" );
                     expect( doc.select( '[data-testid="login-sso-mock"]' ).attr( "value" ) ).toBe( "mock" );
                     expect( doc.select( "##login-form [data-login-sso-form]" ).len() ).toBe( 0, "forms cannot nest" );
                     expect( doc.select( "[data-login-sso-form]" ).attr( "action" ) ).toInclude( "/login/sso/start/" );

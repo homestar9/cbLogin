@@ -68,7 +68,7 @@ component
      */
     function reset() {
         // Keys quoted so Adobe keeps their case.
-        variables.providers    = [ { "id" : "mock", "label" : "Mock ID" } ];
+        variables.providers    = [ { "id" : "mock", "label" : "Mock ID SSO" } ];
         variables.failingList  = false;
         variables.failingStart = false;
         variables.contextLog   = [];

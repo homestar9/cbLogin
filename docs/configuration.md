@@ -469,8 +469,8 @@ a password. It is off by default.
 
 The module ships no production provider. We recommend the
 [cbpasskeys](https://forgebox.io/view/cbpasskeys) module as the verifier, with
-the small adapter below. It runs on Adobe 2023, Lucee 6 and BoxLang 1 (BoxLang
-needs the `bx-compat-cfml` module).
+the small adapter below. Use version 0.3.0 or later. It runs on Adobe 2023,
+Lucee 6 and BoxLang 1 (BoxLang needs the `bx-compat-cfml` module).
 
 ### Write a provider
 
