@@ -49,7 +49,7 @@ component {
         } catch ( BadRequest e ) {
 
             return runEvent( 
-                event = "errors.onBadRequest",
+                event = "cblogin:errors.onBadRequest",
                 eventArguments = {
                     "exception": e
                 }
@@ -58,7 +58,7 @@ component {
         } catch ( NotFound e ) {
 
             return runEvent( 
-                event = "errors.onMissingPage",
+                event = "cblogin:errors.onMissingPage",
                 eventArguments = {
                     "exception": e
                 }
@@ -67,7 +67,7 @@ component {
         } catch ( EntityNotFound e ) {
 
             return runEvent( 
-                event = "errors.onMissingPage",
+                event = "cblogin:errors.onMissingPage",
                 eventArguments = {
                     "exception": e
                 }

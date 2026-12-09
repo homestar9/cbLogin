@@ -19,6 +19,8 @@ The module gives you:
   from a provider you supply)
 - Optional passkey sign-in (fingerprint, face or device PIN), checked by a
   provider you supply
+- Optional single sign-on ("Sign in with Google"), through a provider you
+  supply or the companion `loginSso` module
 - A ready-made look built on the Nocturne UI kit, in light, dark, or automatic
   color mode, with palettes, a brand color, and room for your own theme
 
@@ -599,6 +601,8 @@ Check the following:
 | `/login/two-factor/send/` | Send a new code or switch method | POST only |
 | `/login/passkey/options/` | Get a passkey challenge (only when a provider is configured) | POST only |
 | `/login/passkey/` | Sign in with a passkey | POST only |
+| `/login/sso/start/` | Leave for an identity provider (only when a provider is configured) | POST only |
+| `/login/sso/callback/` | Where the identity provider sends the browser back | GET |
 | `/login/logout/` | Log out | POST only |
 
 Extra path segments are rejected. Send request values through query parameters
@@ -774,6 +778,25 @@ with a passkey until you build the page where users add one.** See
 [Passkeys](docs/configuration.md#passkeys) for the adapter, the settings and
 the provider's duties.
 
+### Add "Sign in with Google"
+
+Install the companion `loginSso` module, create a Google OAuth client, and
+point the module at its provider:
+
+```cfc
+"cblogin": {
+    "sso": {
+        "provider": "SsoProvider@loginSso"
+    }
+}
+```
+
+Register `https://<your host>/login/sso/callback/` with Google, and set
+`email.linkBaseUrl` so that URL never comes from the request's Host header.
+loginSso's README covers the Google setup and how a Google account is linked to
+an existing user. See [Single sign-on](docs/configuration.md#single-sign-on)
+for the settings and how the module behaves.
+
 ## Troubleshooting
 
 | Problem | What to check |
@@ -791,6 +814,8 @@ the provider's duties.
 | Remember-me stopped working | Check the error log for `login: remember-me` entries. Other module features keep working while the service is down. |
 | Nobody can log in after adding a two-factor provider | The provider is failing, and a failing provider refuses every login on purpose. Check the error log for `login: the two-factor provider` entries. Set `twoFactor.provider` to an empty string to let people in while you fix it. |
 | The passkey button never appears | `passkeys.provider` is empty, the browser does not support passkeys, or the provider fails while building options. Check the error log for `login: the passkey provider` entries. |
+| The "Sign in with ..." buttons never appear | `sso.provider` is empty, or the provider fails while listing its buttons. Check the error log for `login: the SSO provider` entries. |
+| Every single sign-on fails | The callback URL registered with the identity provider must match exactly, and the session cookie must not be `SameSite=Strict`. See [Single sign-on](docs/configuration.md#single-sign-on). |
 | The code page sends users back to the login form | The password step expired (`twoFactor.pendingSeconds`, 5 minutes by default) or the session was lost. The user logs in again. |
 | Captcha widget never appears | Your application's `Content-Security-Policy` needs a `frame-src` entry for your provider. See [Response security headers](docs/configuration.md#response-security-headers). |
 | Two security headers with the same name | Your application and the login module are both sending it. Set the matching `securityHeaders` value to an empty string. |

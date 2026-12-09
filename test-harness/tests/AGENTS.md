@@ -11,7 +11,7 @@ This module uses three layers of tests:
 
 **Integration Tests** (`tests/specs/integration/`) — Extend `tests.resources.BaseIntegrationSpec`. Full ColdBox request cycle via `execute()` / `request()` / `post()` / `get()`. Form/cookie/session-based auth (this is a login UI module, not a REST API). Login in tests is performed by submitting the actual form: `post( route = "/login/", params = { username, password } )`. Wrapped in transactions.
 
-**Interface Compliance Specs** (`tests/specs/unit/interfaces/`) — Extend `BaseUnitSpec`. Verify that an implementation satisfies one of the module's published interfaces (`ILoginUser`, cbAuth's `IUserService` or cbSecurity's equivalent, `IHumanVerifier`, `ILoginAuditService`, `ILoginThemeProvider`, `ITwoFactorProvider`, `IPasskeyProvider`). The harness's own implementations run against these specs; host applications can copy them and point at their own implementations to verify compliance with the module's expected contract.
+**Interface Compliance Specs** (`tests/specs/unit/interfaces/`) — Extend `BaseUnitSpec`. Verify that an implementation satisfies one of the module's published interfaces (`ILoginUser`, cbAuth's `IUserService` or cbSecurity's equivalent, `IHumanVerifier`, `ILoginAuditService`, `ILoginThemeProvider`, `ITwoFactorProvider`, `IPasskeyProvider`, `ISsoProvider`). The harness's own implementations run against these specs; host applications can copy them and point at their own implementations to verify compliance with the module's expected contract.
 
 ## Test Fixtures
 

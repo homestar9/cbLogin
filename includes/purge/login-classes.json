@@ -57,6 +57,7 @@
 		"login-shell",
 		"login-shell__card",
 		"login-shell__head",
+		"login-sso",
 		"login-svg",
 		"login-svg--lg",
 		"login-svg--sm",

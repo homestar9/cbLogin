@@ -78,6 +78,8 @@ The module owns the step between "password accepted" and "logged in". The host's
 - Keep no attempt or send counters. A session counter resets when the password is posted again. Per-user lockout and send caps are provider duties, checked by `ITwoFactorProviderComplianceTest`.
 - Reload the pending user with `getUserService().retrieveUserById()`. `getUserById()` declares a numeric id and throws on BoxLang for string ids.
 
+`startTwoFactorIfRequired( user, context )` stores the pending login and returns true, or returns false (no provider, a denied user, no methods). `challengeIfTwoFactorRequired()` and `Sso.callback` both call it; only the password path throws `twoFactorRequired`.
+
 `completeLogin( user, context )` is the single login ending for every new way in (passkeys, SSO). Each new way in gets its own handler, routes, `settings.<feature>.provider`, mock and compliance spec, and finishes here with its own `via` value. `ITwoFactorProvider.getMethods()` receives `via`, so a host can skip the second step for a way in that already had one. Passkeys (`via: "passkey"`) skip it in the module instead, because user verification is required. `completeLogin()` does not announce or relocate; the handler does. The password path for users without 2FA deliberately does not go through it.
 
 ## Passkeys
@@ -89,6 +91,16 @@ The module owns the challenge; the host's `IPasskeyProvider` owns the WebAuthn c
 - `issuePasskeyOptions()` FAILS SOFT (hide the button, keep the password form). `verifyPasskey()` FAILS CLOSED: `passkeyUnavailable`, not counted.
 - Refuse unless `verified` AND `userVerified`. A passkey login skips 2FA, so it must already be two factors. Do not call `getTwoFactorMethods()` for it.
 - A missing user is a `passkeyRejected`, the same as a bad signature. The reason goes to the audit message only.
+
+## Single sign-on
+
+The module owns the `state` value and the round trip; the host's `ISsoProvider` (for example loginSso) owns the protocol and the account linking. Host-facing behavior is in `docs/configuration.md` ("Single sign-on").
+
+- The pending sign-in lives in `SessionStorage@cbauth` under `PENDING_SSO_KEY`: `{ providerId, state, flow, callbackUrl, target, expiresAt }`. `flow` holds simple values only; `startSso()` refuses anything else.
+- `state` is 256 random bits as base64url, compared with `compare()`. `startSso()` refuses a provider URL that is not http(s), holds whitespace, or does not carry the state.
+- `takePendingSso()` deletes BEFORE it validates, so a callback is single use. `finishSso()` passes the STORED `callbackUrl` and `flow`, never values from the request, and the provider id comes from the session, never the URL.
+- `getSsoButtons()` FAILS SOFT and logs once per problem through `warnOnce()` (it runs on every login page). `startSso()` and `finishSso()` FAIL CLOSED: `ssoRejected` is kept (reason prefixed "SSO rejected: "), every other exception becomes `ssoUnavailable`.
+- A user from the provider goes through the two-factor step (`via: "sso"`). Unlike passkeys, the module cannot know the identity provider asked for a second factor.
 
 ## Remember-me: `attemptRememberMeRecall()`
 
