@@ -10,7 +10,7 @@ The login screens use the [Nocturne UI kit](https://github.com/homestar9/nocturn
 | `standalone.scss` | The stylesheet a standalone install ships: the kit, its fonts, then the module blocks. |
 | `login.scss` | The module blocks only, for a host that brings the kit itself (`settings.themeProvider`). |
 | `login/_fonts.scss` | Inter and JetBrains Mono `@font-face` rules, served by the module. |
-| `login/_*.scss` | The module blocks: `login-theme`, `login-backdrop`, `login-shell`, `login-brand`, `login-meta`, `login-messages`, `login-buttons`, `login-captcha-wrapper`, `login-svg`. |
+| `login/_*.scss` | The module blocks: `login-theme`, `login-backdrop`, `login-shell`, `login-brand`, `login-meta`, `login-messages`, `login-buttons`, `login-captcha-wrapper`, `login-passkey`, `login-sso`, `login-svg`. |
 
 The kit itself is generated, not stored here. `vite.config.js` builds it into the gitignored
 `resources/kits/nocturne/` on every `npm run build` or `npm run dev`, with class prefix `login`
@@ -35,6 +35,8 @@ name**. That is why the badge is `login-meta` (the kit has `badge`) and the SVG 
 - Read only the kit's semantic `--ntn-*` tokens, each with a plain fallback, so the frame still
   lays out under a provider whose CSS is not Nocturne.
 - No raw theme colours and no `[data-theme]` selectors. Light and dark come from the tokens.
+  The one exception is the default logo swap in `login/_brand.scss`: tokens cannot choose
+  between two image files.
 - Use `@use`, never `@import`.
 - `url()` paths resolve relative to the entry file (`standalone.scss`), not the partial. See the
   note at the top of `login/_fonts.scss`.

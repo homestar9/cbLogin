@@ -19,6 +19,14 @@ component
     // Session key of the pending two-factor login (see getPendingTwoFactor()).
     variables.PENDING_TWO_FACTOR_KEY = "login__pendingTwoFactor";
 
+    // Session key of the open passkey challenges, and how many may be open at once
+    // (see rememberPasskeyChallenge()).
+    variables.PASSKEY_CHALLENGES_KEY  = "login__passkeyChallenges";
+    variables.PASSKEY_CHALLENGE_LIMIT = 5;
+
+    // Session key of the pending single sign-on round trip (see startSso()).
+    variables.PENDING_SSO_KEY = "login__pendingSso";
+
 
     /**
      * authenticate
@@ -72,10 +80,10 @@ component
      * completeLogin
      *
      * The shared exit for a login that was proven some other way than cbAuth's
-     * own `authenticate()`: today the two-factor code page, later SSO and
-     * passkeys. It applies the host's `canAuthenticate()` rule, starts the
+     * own `authenticate()`: the two-factor code page, passkey sign-in and
+     * single sign-on. It applies the host's `canAuthenticate()` rule, starts the
      * cbAuth session, saves a remember-me token when asked, and clears any
-     * pending two-factor login.
+     * pending two-factor or single sign-on login.
      *
      * A user denied by `canAuthenticate()` is not logged in and
      * `notAuthenticatable` is thrown.
@@ -85,12 +93,13 @@ component
      *
      * @user    The user to log in (the host's User object).
      * @context Details of this login. `via` names the way in ("password",
-     *          later "sso" or "passkey"). `rememberMe` true saves a token.
+     *          "passkey", "sso"). `rememberMe` true saves a token.
      */
     void function completeLogin( required any user, struct context = {} ) {
 
         if ( !arguments.user.canAuthenticate() ) {
             clearPendingTwoFactor();
+            clearPendingSso();
             throw(
                 type    = "notAuthenticatable",
                 message = "User is not allowed to authenticate at this time."
@@ -109,6 +118,7 @@ component
         }
 
         clearPendingTwoFactor();
+        clearPendingSso();
 
     }
 
@@ -342,9 +352,8 @@ component
      * challengeIfTwoFactorRequired
      *
      * The pre-check `authenticate()` runs when a provider is configured. When
-     * the password is right, the host allows the user, and the user has at
-     * least one second-step method, it stores a pending login, sends the first
-     * code if that method is delivered, and throws `twoFactorRequired`.
+     * the password is right and `startTwoFactorIfRequired()` stores a pending
+     * login, it throws `twoFactorRequired`.
      *
      * In every other case it returns quietly and `authenticate()` carries on
      * with cbAuth as usual, so wrong passwords, denied users and users without
@@ -363,34 +372,9 @@ component
 
         var user = userService.retrieveUserByUsername( arguments.username );
 
-        // A denied user never reaches the code page and is never sent a code.
-        if ( !user.canAuthenticate() ) {
+        if ( !startTwoFactorIfRequired( user, { "via" : "password" } ) ) {
             return;
         }
-
-        var methods = getTwoFactorMethods( user, { "via" : "password" } );
-
-        if ( !methods.len() ) {
-            return;
-        }
-
-        // Simple values only, so the struct survives any session storage backend.
-        var pending = {
-            "userId"     : user.getId(),
-            "via"        : "password",
-            "expiresAt"  : epochSeconds() + settings.twoFactor.pendingSeconds,
-            "methodId"   : methods[ 1 ].id,
-            "rememberMe" : false,
-            "target"     : "",
-            "sendFailed" : false
-        };
-
-        if ( methods[ 1 ].delivered ) {
-            pending.sendFailed = !sendTwoFactorCode( user, methods[ 1 ].id );
-        }
-
-        // A new password submit replaces any older pending login.
-        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
 
         // A bare type on purpose: `catch( twoFactorRequired e )` would not match a dotted one.
         throw(
@@ -398,6 +382,624 @@ component
             message = "A second login step is required."
         );
 
+    }
+
+
+    /**
+     * startTwoFactorIfRequired
+     *
+     * Starts the second login step for a user who passed the first one. When
+     * a provider is configured, the host allows the user, and the user has at
+     * least one second-step method, it stores a pending login, sends the
+     * first code if that method is delivered, and returns true. The caller
+     * then relocates to the code page; nobody is logged in.
+     *
+     * Returns false in every other case, and the caller logs the user in as
+     * usual. A denied user returns false so the caller's own
+     * `canAuthenticate()` check refuses them; they never reach the code page
+     * and are never sent a code. A broken provider throws `twoFactorUnavailable`.
+     *
+     * @user    The user who passed the first step.
+     * @context `via` names the first step ("password", "sso"); the provider
+     *          sees it. `target` and `rememberMe` are carried to the end of
+     *          the second step.
+     */
+    boolean function startTwoFactorIfRequired( required any user, struct context = {} ) {
+
+        if ( !hasTwoFactorProvider() || !arguments.user.canAuthenticate() ) {
+            return false;
+        }
+
+        var via = ( arguments.context.keyExists( "via" ) && isSimpleValue( arguments.context.via ) && len( arguments.context.via ) )
+            ? arguments.context.via
+            : "password";
+
+        var methods = getTwoFactorMethods( arguments.user, { "via" : via } );
+
+        if ( !methods.len() ) {
+            return false;
+        }
+
+        // Simple values only, so the struct survives any session storage backend.
+        var pending = {
+            "userId"     : arguments.user.getId(),
+            "via"        : via,
+            "expiresAt"  : epochSeconds() + settings.twoFactor.pendingSeconds,
+            "methodId"   : methods[ 1 ].id,
+            "rememberMe" : (
+                settings.rememberMe.enabled &&
+                arguments.context.keyExists( "rememberMe" ) &&
+                isBoolean( arguments.context.rememberMe ) &&
+                arguments.context.rememberMe
+            ) ? true : false,
+            "target"     : ( arguments.context.keyExists( "target" ) && isSimpleValue( arguments.context.target ) ) ? arguments.context.target : "",
+            "sendFailed" : false
+        };
+
+        if ( methods[ 1 ].delivered ) {
+            pending.sendFailed = !sendTwoFactorCode( arguments.user, methods[ 1 ].id );
+        }
+
+        // A new first step replaces any older pending login.
+        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
+
+        return true;
+
+    }
+
+
+    /**
+     * hasPasskeyProvider
+     *
+     * Returns true when the host named a provider in `passkeys.provider`.
+     */
+    boolean function hasPasskeyProvider() {
+        return len( trim( settings.passkeys.provider ) ) > 0;
+    }
+
+
+    /**
+     * issuePasskeyOptions
+     *
+     * Asks the provider for sign-in options and remembers their challenge in
+     * the session, so `verifyPasskey()` can accept it once. Returns `{}` when
+     * passkeys are off or the provider fails.
+     *
+     * FAILS SOFT. A broken provider here only hides the passkey button: the
+     * password form must keep working. Verifying fails closed instead.
+     */
+    struct function issuePasskeyOptions() {
+
+        if ( !hasPasskeyProvider() ) {
+            return {};
+        }
+
+        var options = "";
+
+        try {
+            options = getPasskeyProvider().getAuthenticationOptions();
+        } catch ( any e ) {
+            logger.error(
+                "login: the passkey provider '#settings.passkeys.provider#' failed in getAuthenticationOptions(); the passkey button was hidden. Cause: #e.type# - #e.message#",
+                e
+            );
+            return {};
+        }
+
+        if (
+            isNull( options ) ||
+            !isStruct( options ) ||
+            !options.keyExists( "challenge" ) ||
+            !isValidPasskeyChallenge( options.challenge )
+        ) {
+            logger.error( "login: the passkey provider '#settings.passkeys.provider#' returned options without a base64url challenge; the passkey button was hidden." );
+            return {};
+        }
+
+        rememberPasskeyChallenge( options.challenge );
+
+        return options;
+
+    }
+
+
+    /**
+     * verifyPasskey
+     *
+     * Checks a passkey sign-in and returns the user it belongs to. Nobody is
+     * logged in here; the caller finishes through `completeLogin()`.
+     *
+     * The challenge is removed BEFORE the provider is asked, so it is single
+     * use whatever the provider does. A sign-in without user verification is
+     * refused: a passkey login skips the two-factor step, so it must already
+     * be two factors (the device plus a PIN or biometric).
+     *
+     * Throws `passkeyRejected` (counts as a failed attempt; the message is the
+     * reason, for the audit log only) or `passkeyUnavailable` (the provider is
+     * broken; not counted). A deleted user is a rejection, like a bad signature.
+     *
+     * @credential The browser's PublicKeyCredential as JSON (already checked for shape).
+     * @challenge  The challenge the page was given for this attempt.
+     */
+    any function verifyPasskey( required struct credential, required string challenge ) {
+
+        if ( !takePasskeyChallenge( arguments.challenge ) ) {
+            throwPasskeyRejected( "Passkey challenge unknown or expired" );
+        }
+
+        var result = "";
+
+        try {
+            result = getPasskeyProvider().verifyAuthentication( arguments.credential, arguments.challenge );
+        } catch ( any e ) {
+            logger.error(
+                "login: the passkey provider '#settings.passkeys.provider#' failed in verifyAuthentication(); the sign-in was refused. Cause: #e.type# - #e.message#",
+                e
+            );
+            throw( type = "passkeyUnavailable", message = "The passkey provider failed." );
+        }
+
+        if (
+            isNull( result ) ||
+            !isStruct( result ) ||
+            !result.keyExists( "verified" ) || !isBoolean( result.verified ) ||
+            !result.keyExists( "userVerified" ) || !isBoolean( result.userVerified ) ||
+            !result.keyExists( "userId" ) || !isSimpleValue( result.userId )
+        ) {
+            logger.error( "login: the passkey provider '#settings.passkeys.provider#' returned a malformed result from verifyAuthentication(); the sign-in was refused." );
+            throw( type = "passkeyUnavailable", message = "The passkey provider returned a malformed result." );
+        }
+
+        if ( !result.verified ) {
+            var reason = ( result.keyExists( "reason" ) && isSimpleValue( result.reason ) && len( trim( result.reason ) ) )
+                ? left( trim( result.reason ), 200 )
+                : "rejected";
+            throwPasskeyRejected( "Passkey rejected: #reason#" );
+        }
+
+        if ( !result.userVerified ) {
+            throwPasskeyRejected( "Passkey rejected: user verification missing" );
+        }
+
+        if ( !len( trim( result.userId ) ) ) {
+            throwPasskeyRejected( "Passkey rejected: no user id" );
+        }
+
+        var user = getUserService().retrieveUserById( trim( result.userId ) );
+
+        if ( isNull( user ) || !user.isLoaded() ) {
+            throwPasskeyRejected( "Passkey rejected: the credential's user no longer exists" );
+        }
+
+        return user;
+
+    }
+
+
+    /**
+     * isValidPasskeyChallenge
+     *
+     * Returns true for a base64url string of a sensible length. Used on the
+     * provider's options and on the challenge a browser posts back.
+     *
+     * @challenge The value to check.
+     */
+    boolean function isValidPasskeyChallenge( required any challenge ) {
+        return isSimpleValue( arguments.challenge )
+            && reFind( "^[A-Za-z0-9_-]{16,512}$", arguments.challenge ) > 0;
+    }
+
+
+    /**
+     * rememberPasskeyChallenge
+     *
+     * Adds a challenge to the session's list of open ones. Several stay open
+     * at once, so a second tab or a page restored by the back button still
+     * works. The list is capped; the oldest drop out first.
+     *
+     * Stored as an array of `{ challenge, expiresAt }` rather than a struct
+     * keyed by challenge, because struct keys are case-insensitive and a
+     * base64url challenge is not.
+     *
+     * @challenge The base64url challenge to remember.
+     */
+    private void function rememberPasskeyChallenge( required string challenge ) {
+
+        var open = getOpenPasskeyChallenges();
+
+        open.append( {
+            "challenge" : arguments.challenge,
+            "expiresAt" : epochSeconds() + settings.passkeys.pendingSeconds
+        } );
+
+        while ( open.len() > variables.PASSKEY_CHALLENGE_LIMIT ) {
+            open.deleteAt( 1 );
+        }
+
+        // Always write back: only a plain session scope keeps arrays by reference.
+        getPendingStorage().set( variables.PASSKEY_CHALLENGES_KEY, open );
+
+    }
+
+
+    /**
+     * takePasskeyChallenge
+     *
+     * Removes a challenge from the open list and returns true when it was
+     * there and had not expired. Compared case-sensitively.
+     *
+     * @challenge The challenge the browser posted back.
+     */
+    private boolean function takePasskeyChallenge( required string challenge ) {
+
+        if ( !isValidPasskeyChallenge( arguments.challenge ) ) {
+            return false;
+        }
+
+        var open  = getOpenPasskeyChallenges();
+        var found = false;
+        var kept  = [];
+
+        for ( var item in open ) {
+            if ( !found && compare( item.challenge, arguments.challenge ) == 0 ) {
+                found = true;
+            } else {
+                kept.append( item );
+            }
+        }
+
+        getPendingStorage().set( variables.PASSKEY_CHALLENGES_KEY, kept );
+
+        return found;
+
+    }
+
+
+    /**
+     * getOpenPasskeyChallenges
+     *
+     * Returns the session's open challenges that have not expired, dropping
+     * anything malformed.
+     */
+    private array function getOpenPasskeyChallenges() {
+
+        var stored = getPendingStorage().get( variables.PASSKEY_CHALLENGES_KEY, [] );
+        var now    = epochSeconds();
+
+        if ( isNull( stored ) || !isArray( stored ) ) {
+            return [];
+        }
+
+        return stored.filter( function( item ) {
+            return isStruct( item )
+                && item.keyExists( "challenge" ) && isSimpleValue( item.challenge )
+                && item.keyExists( "expiresAt" ) && isNumeric( item.expiresAt )
+                && item.expiresAt > now;
+        } );
+
+    }
+
+
+    /**
+     * throwPasskeyRejected
+     *
+     * Throws `passkeyRejected` with the reason as its message. A bare type on
+     * purpose: `catch( passkeyRejected e )` would not match a dotted one.
+     *
+     * @reason Why the sign-in was refused, for the audit log only.
+     */
+    private void function throwPasskeyRejected( required string reason ) {
+        throw( type = "passkeyRejected", message = arguments.reason );
+    }
+
+
+    /**
+     * getPasskeyProvider
+     *
+     * Returns the host's passkey provider. Callers wrap this in a try:
+     * WireBox throws when the configured name cannot be found.
+     */
+    private any function getPasskeyProvider() {
+        return wirebox.getInstance( settings.passkeys.provider );
+    }
+
+
+    /**
+     * hasSsoProvider
+     *
+     * Returns true when the host named a provider in `sso.provider`.
+     */
+    boolean function hasSsoProvider() {
+        return len( trim( settings.sso.provider ) ) > 0;
+    }
+
+
+    /**
+     * getSsoButtons
+     *
+     * Returns the provider's `[ { id, label } ]` list for the login page, or
+     * `[]` when single sign-on is off or the provider fails. Entries with an
+     * invalid id or label are dropped.
+     *
+     * FAILS SOFT. A broken provider here only hides the buttons: the password
+     * form must keep working. Each problem is logged once, because this runs
+     * on every login page. finishSso() fails closed instead.
+     */
+    array function getSsoButtons() {
+
+        if ( !hasSsoProvider() ) {
+            return [];
+        }
+
+        var providers = "";
+
+        try {
+            providers = getSsoProvider().getProviders( {} );
+        } catch ( any e ) {
+            warnOnce(
+                "ssoGetProviders",
+                "login: the SSO provider '#settings.sso.provider#' failed in getProviders(); the sign-in buttons were hidden. Cause: #e.type# - #e.message#",
+                "error"
+            );
+            return [];
+        }
+
+        if ( isNull( providers ) || !isArray( providers ) ) {
+            warnOnce( "ssoProvidersShape", "login: the SSO provider '#settings.sso.provider#' did not return an array from getProviders(); the sign-in buttons were hidden.", "error" );
+            return [];
+        }
+
+        var result = [];
+
+        for ( var item in providers ) {
+            if (
+                isStruct( item ) &&
+                item.keyExists( "id" ) && isSimpleValue( item.id ) && reFind( "^[a-z0-9_-]{1,50}$", item.id ) &&
+                item.keyExists( "label" ) && isSimpleValue( item.label ) && len( trim( item.label ) )
+            ) {
+                result.append( { "id" : toString( item.id ), "label" : trim( item.label ) } );
+            } else {
+                warnOnce( "ssoProviderEntry", "login: the SSO provider '#settings.sso.provider#' returned a button without a valid id or label; it was dropped." );
+            }
+        }
+
+        return result;
+
+    }
+
+
+    /**
+     * startSso
+     *
+     * Starts a single sign-on round trip and returns the identity provider URL
+     * to send the browser to. It makes the one-time `state` value, asks the
+     * provider for its URL, and stores the pending sign-in in the session:
+     * `{ providerId, state, flow, callbackUrl, target, expiresAt }`. A new
+     * start replaces an older pending sign-in.
+     *
+     * Throws `ssoRejected` for a provider id that is not on the login page
+     * (counted), or `ssoUnavailable` when the provider fails or returns a
+     * malformed answer (not counted).
+     *
+     * @providerId  The button the visitor chose.
+     * @target      The safe post-login destination (already resolved).
+     * @callbackUrl The callback URL, built from the trusted link origin.
+     */
+    string function startSso( required string providerId, required string target, required string callbackUrl ) {
+
+        var known = false;
+        for ( var button in getSsoButtons() ) {
+            if ( compare( button.id, arguments.providerId ) == 0 ) {
+                known = true;
+            }
+        }
+
+        if ( !known ) {
+            throwSsoRejected( "SSO rejected: unknown provider" );
+        }
+
+        var state  = randomBase64Url();
+        var result = "";
+
+        try {
+            result = getSsoProvider().start( arguments.providerId, {
+                "state"       : state,
+                "callbackUrl" : arguments.callbackUrl
+            } );
+        } catch ( any e ) {
+            logger.error(
+                "login: the SSO provider '#settings.sso.provider#' failed in start(); the sign-in was refused. Cause: #e.type# - #e.message#",
+                e
+            );
+            throw( type = "ssoUnavailable", message = "The SSO provider failed." );
+        }
+
+        // The URL must be absolute http(s) with no whitespace or control characters,
+        // and must carry our state, or the callback could never match. `flow` must be
+        // simple values, so the pending sign-in survives any session storage backend.
+        if (
+            isNull( result ) ||
+            !isStruct( result ) ||
+            !result.keyExists( "url" ) || !isSimpleValue( result.url ) ||
+            !reFindNoCase( "^https?://[^/?##\s]+", result.url ) ||
+            reFind( "[\x00-\x20\x7F]", result.url ) ||
+            !find( state, result.url ) ||
+            !result.keyExists( "flow" ) || !isStruct( result.flow ) ||
+            !isSimpleStruct( result.flow )
+        ) {
+            logger.error( "login: the SSO provider '#settings.sso.provider#' returned a malformed result from start(); the sign-in was refused." );
+            throw( type = "ssoUnavailable", message = "The SSO provider returned a malformed result." );
+        }
+
+        getPendingStorage().set( variables.PENDING_SSO_KEY, {
+            "providerId"  : arguments.providerId,
+            "state"       : state,
+            "flow"        : duplicate( result.flow ),
+            "callbackUrl" : arguments.callbackUrl,
+            "target"      : arguments.target,
+            "expiresAt"   : epochSeconds() + settings.sso.pendingSeconds
+        } );
+
+        return result.url;
+
+    }
+
+
+    /**
+     * takePendingSso
+     *
+     * Removes the pending single sign-on from the session and returns it, or
+     * `{}` when there is none, it is malformed, or it has expired. Removing it
+     * first makes every callback single use, whatever happens next.
+     */
+    struct function takePendingSso() {
+
+        var pending = getPendingStorage().get( variables.PENDING_SSO_KEY, {} );
+        clearPendingSso();
+
+        if (
+            isNull( pending ) ||
+            !isStruct( pending ) ||
+            !pending.keyExists( "providerId" ) || !isSimpleValue( pending.providerId ) ||
+            !pending.keyExists( "state" ) || !isSimpleValue( pending.state ) || !len( pending.state ) ||
+            !pending.keyExists( "flow" ) || !isStruct( pending.flow ) ||
+            !pending.keyExists( "callbackUrl" ) || !isSimpleValue( pending.callbackUrl ) ||
+            !pending.keyExists( "target" ) || !isSimpleValue( pending.target ) ||
+            !pending.keyExists( "expiresAt" ) || !isNumeric( pending.expiresAt ) ||
+            pending.expiresAt <= epochSeconds()
+        ) {
+            return {};
+        }
+
+        return pending;
+
+    }
+
+
+    /**
+     * finishSso
+     *
+     * Checks a single sign-on callback and returns the user it belongs to.
+     * Nobody is logged in here; the caller hands the user to the two-factor
+     * step or to `completeLogin()`.
+     *
+     * Throws `ssoRejected` (counted; the message is the reason, for the audit
+     * log only) for a missing or expired pending sign-in, a `state` that does
+     * not match exactly, a refusal by the provider, or an answer that is not a
+     * user. Throws `ssoUnavailable` (not counted) when the provider fails in
+     * any other way.
+     *
+     * @pending The struct `takePendingSso()` returned.
+     * @params  The callback's query string values.
+     */
+    any function finishSso( required struct pending, required struct params ) {
+
+        if ( arguments.pending.isEmpty() ) {
+            throwSsoRejected( "SSO rejected: sign-in unknown or expired" );
+        }
+
+        var state = ( arguments.params.keyExists( "state" ) && isSimpleValue( arguments.params.state ) ) ? arguments.params.state : "";
+
+        // Case-sensitive: the state is base64url.
+        if ( compare( state, arguments.pending.state ) != 0 ) {
+            throwSsoRejected( "SSO rejected: state mismatch" );
+        }
+
+        var user = "";
+
+        try {
+            user = getSsoProvider().finish( arguments.pending.providerId, arguments.params, {
+                "callbackUrl" : arguments.pending.callbackUrl,
+                "flow"        : arguments.pending.flow
+            } );
+        } catch ( ssoRejected e ) {
+            throwSsoRejected( "SSO rejected: " & left( e.message, 200 ) );
+        } catch ( any e ) {
+            logger.error(
+                "login: the SSO provider '#settings.sso.provider#' failed in finish(); the sign-in was refused. Cause: #e.type# - #e.message#",
+                e
+            );
+            throw( type = "ssoUnavailable", message = "The SSO provider failed." );
+        }
+
+        // The audit trail names the user, so a user without a username is refused too.
+        var username = "";
+        try {
+            if ( !isNull( user ) && isObject( user ) ) {
+                username = user.getUsername();
+            }
+        } catch ( any e ) {
+            username = "";
+        }
+
+        if ( !isSimpleValue( username ) || !len( trim( username ) ) ) {
+            throwSsoRejected( "SSO rejected: the provider returned no user" );
+        }
+
+        return user;
+
+    }
+
+
+    /**
+     * clearPendingSso
+     *
+     * Removes the pending single sign-on, if any.
+     */
+    void function clearPendingSso() {
+        getPendingStorage().delete( variables.PENDING_SSO_KEY );
+    }
+
+
+    /**
+     * isSimpleStruct
+     *
+     * Returns true when every value in the struct is a simple value.
+     *
+     * @value The struct to check.
+     */
+    private boolean function isSimpleStruct( required struct value ) {
+        for ( var key in arguments.value ) {
+            if ( isNull( arguments.value[ key ] ) || !isSimpleValue( arguments.value[ key ] ) ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+
+    /**
+     * randomBase64Url
+     *
+     * Returns 256 random bits as base64url (43 characters, no padding).
+     */
+    private string function randomBase64Url() {
+        var base64 = generateSecretKey( "AES", 256 );
+        return reReplace( replace( replace( base64, "+", "-", "all" ), "/", "_", "all" ), "=+$", "" );
+    }
+
+
+    /**
+     * throwSsoRejected
+     *
+     * Throws `ssoRejected` with the reason as its message. A bare type on
+     * purpose: `catch( ssoRejected e )` would not match a dotted one.
+     *
+     * @reason Why the sign-in was refused, for the audit log only.
+     */
+    private void function throwSsoRejected( required string reason ) {
+        throw( type = "ssoRejected", message = arguments.reason );
+    }
+
+
+    /**
+     * getSsoProvider
+     *
+     * Returns the host's single sign-on provider. Callers wrap this in a try:
+     * WireBox throws when the configured name cannot be found.
+     */
+    private any function getSsoProvider() {
+        return wirebox.getInstance( settings.sso.provider );
     }
 
 
@@ -980,7 +1582,7 @@ component
      *                    the host's string never reaches the page.
      *   headMarkup     - Raw head markup from a provider ("" here).
      *   htmlAttributes - Extra `<html>` attributes from a provider ({} here).
-     *   logo           - Logo URL for the brand area ("" = the module's shield).
+     *   logo           - Logo URL for the brand area ("" = the module's own light and dark logos).
      *
      * With a provider theme (see `ILoginThemeProvider`), the result is passed through
      * `mergeProviderTheme()`, which validates the provider's values over these.

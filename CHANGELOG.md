@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-09
+
+### Added
+
+- **Passkey sign-in (LOGIN-5).** Set `passkeys.provider` to a host component
+  that implements the new `cblogin.interfaces.IPasskeyProvider`. The login page
+  then shows a "Sign in with a passkey" button and offers passkeys in the
+  username field's autofill. New routes `/login/passkey/options/` and
+  `/login/passkey/` (both POST only), a new view key `views.mainPasskey`, a
+  `MockPasskeyProvider` and an `IPasskeyProviderComplianceTest`. A refused
+  passkey counts as a failed login attempt. A passkey sign-in never asks for a
+  two-factor code, because the provider must require user verification. See
+  "Passkeys" in `docs/configuration.md`.
+- The test harness runs passkeys through the real
+  [cbpasskeys](https://github.com/robertz/cbpasskeys) verifier (test-only,
+  pinned exactly to 0.3.0), with the published adapter, a reference enrolment page at
+  `/account/passkeys`, a `CbPasskeysProviderComplianceTest` with real
+  signatures, and a browser round trip on a virtual authenticator.
+- **Single sign-on (LOGIN-6).** Set `sso.provider` to a host component that
+  implements the new `cblogin.interfaces.ISsoProvider`, such as the companion
+  `loginSso` module's `SsoProvider@loginSso` ("Sign in with Google"). The login
+  page then shows one "Sign in with ..." button per identity provider. New
+  routes `/login/sso/start/` (POST only) and `/login/sso/callback/` (GET), new
+  settings `sso.provider` and `sso.pendingSeconds`, a new view key
+  `views.mainSso`, a `MockSsoProvider` and an `ISsoProviderComplianceTest`. A
+  refused sign-in counts as a failed login attempt; a broken identity provider
+  does not. A user with 2FA still gets the code page, and `getMethods()`
+  receives `via: "sso"`. See "Single sign-on" in `docs/configuration.md`.
+- `LoginService.startTwoFactorIfRequired( user, context )` starts the second
+  login step for any way in. The password path now uses it too.
+
+### Changed
+
+- The default logo above the login card is now the cbLogin logo, in a light and
+  a dark version (`includes/images/cblogin-logo-light.webp`, `-dark.webp`) that
+  follow the colour mode, instead of the shield on an accent tile.
+  `styling.logo` still replaces it.
+- The login page's username field gets the `webauthn` autocomplete token after
+  the configured one while passkeys are on.
+
+### Fixed
+
+- A handler that throws `NotFound`, `EntityNotFound` or `BadRequest` now shows
+  the module's error page. It used to fail because the error event was looked
+  up without the `cblogin:` prefix.
+
 ## [4.0.0] - 2026-12-08
 
 The module is now open source under the MIT License and is published on

@@ -56,7 +56,8 @@ interface {
      * @user    The user who passed the first step (the host's User object).
      * @context How the user got this far. `via` is "password" today; later
      *          versions add other values such as "sso". A provider can use it
-     *          to skip the second step for some ways in.
+     *          to skip the second step for some ways in. A passkey sign-in
+     *          never reaches this method: it already verified the user.
      */
     array function getMethods( required any user, required struct context );
 

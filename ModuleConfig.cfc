@@ -128,7 +128,9 @@ component {
                 emailReset             = "emails/passwordReset",      // reset-link email (no handler; grouped by domain)
                 emailUpdated           = "emails/passwordUpdated",    // post-update confirmation email
                 mainAlready            = "main/_already",             // already-logged-in panel rendered by main/index
-                twoFactorIndex         = "twofactor/index"            // TwoFactor.index (the code page of the second login step)
+                twoFactorIndex         = "twofactor/index",           // TwoFactor.index (the code page of the second login step)
+                mainPasskey            = "main/_passkey",             // passkey button + sign-in form partial (rendered by main/index when passkeys are on)
+                mainSso                = "main/_sso"                  // "Sign in with ..." buttons (rendered by main/index when the SSO provider lists any)
             },
             // Tier 3 theming. The standalone look is the Nocturne UI kit. The layout's <head>
             // renders these in this order (later wins):
@@ -191,6 +193,25 @@ component {
                 header         = "Two-Step Verification",
                 title          = "Verify",
                 pendingSeconds = 300 // how long a correct password stays valid while waiting for the code
+            },
+            // Passkey sign-in (WebAuthn). The module owns the button, the challenge and the
+            // sign-in route; the host's provider owns the WebAuthn checks and the stored
+            // credentials. Empty `provider` = feature off. A provider that fails while
+            // building options hides the button (the password form keeps working); one
+            // that fails while verifying refuses that sign-in. See docs/configuration.md.
+            passkeys = {
+                provider       = "", // WireBox name of a host component implementing cblogin.interfaces.IPasskeyProvider
+                pendingSeconds = 300 // how long an issued challenge stays valid
+            },
+            // Single sign-on ("Sign in with Google"). The module owns the buttons, the
+            // one-time state, the round trip and the login; the host's provider owns the
+            // protocol and which user an outside account belongs to (the loginSso module
+            // ships one). Empty `provider` = feature off. A provider that fails while
+            // listing buttons hides them (the password form keeps working); one that fails
+            // during a sign-in refuses it. See docs/configuration.md.
+            sso = {
+                provider       = "", // WireBox name of a host component implementing cblogin.interfaces.ISsoProvider
+                pendingSeconds = 600 // how long a visitor has to finish signing in at the identity provider
             },
             // The "You are Logged In" panel (views/main/_already), shown when an
             // already-authenticated user lands on /login/. Without a destination the

@@ -1,5 +1,7 @@
 <cfscript>
 param args.dualForm = true; // whether we show password reset and login on the same form
+param prc.passkeysEnabled = false; // set by Main.index when `passkeys.provider` is set
+param prc.ssoButtons = []; // set by Main.index from the SSO provider's list
 </cfscript>
 <cfoutput>
 
@@ -17,6 +19,13 @@ param args.dualForm = true; // whether we show password reset and login on the s
                     "dualForm": args.dualForm
                 }
             )#
+            <!--- Outside mainForm, so a host that shadows the form keeps the passkey button. --->
+            <cfif prc.passkeysEnabled>
+                #view( view = prc.viewConfig.mainPasskey )#
+            </cfif>
+            <cfif prc.ssoButtons.len()>
+                #view( view = prc.viewConfig.mainSso )#
+            </cfif>
         </div>
 
         <cfif args.dualForm>

@@ -82,6 +82,17 @@
                 tokenEncryptKey = getSystemSetting( "REMEMBER_ME_KEY" ),
                 days = 30
             },
+            // Test-only verifier for the passkey adapter. Every engine serves the
+            // harness on this one origin. A memory store, so each restart starts
+            // with no passkeys.
+            cbpasskeys = {
+                rpId             = "localhost",
+                rpName           = "cbLogin harness",
+                origins          = [ "http://localhost:55725" ],
+                userVerification = "required",
+                residentKey      = "required",
+                credentialStore  = "MemoryCredentialStore@cbpasskeys"
+            },
             cblogin = {
                 auditService = "QbLoginAuditService", // harness copy of the old shipped default (test-harness/models/)
                 rememberMeService = "rememberMeService@rememberMe",
@@ -96,6 +107,19 @@
                 // harness users still log in with a password alone.
                 twoFactor = {
                     provider = "MockTwoFactorProvider@cblogin"
+                },
+                // The real cbpasskeys adapter (models/CbPasskeysProvider.cfc), so the
+                // harness behaves like a host. PasskeysTest switches to
+                // MockPasskeyProvider@cblogin, which does no WebAuthn crypto.
+                passkeys = {
+                    provider = "CbPasskeysProvider"
+                },
+                // Shows a "Sign in with Mock ID SSO" button. The mock sends the browser to
+                // a fake host (idp.example.test); finish by hand with
+                // /login/sso/callback/?state=<state from that URL>&code=good.
+                // models/testing/MockSsoProvider.cfc lists the other codes.
+                sso = {
+                    provider = "MockSsoProvider@cblogin"
                 },
                 errors = {
                     onInvalidRoute = "main.notFound" 

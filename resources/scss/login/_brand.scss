@@ -1,12 +1,14 @@
 // The logo above the card: the host's image (settings.styling.logo or a theme
-// provider's logo) or, when there is none, the module's shield mark.
+// provider's logo) or, when there is none, the module's own logo in a light and a
+// dark version (includes/images/cblogin-logo-light.webp, -dark.webp).
 //
 //   <div class="login-brand">
 //     <img class="login-brand__logo" src="…" alt="">
 //   </div>
 //
 //   <div class="login-brand" aria-hidden="true">
-//     <span class="login-brand__mark"><svg class="login-svg login-svg--lg">…</svg></span>
+//     <img class="login-brand__logo login-brand__logo--light" src="…" alt="">
+//     <img class="login-brand__logo login-brand__logo--dark" src="…" alt="">
 //   </div>
 
 .login-brand {
@@ -20,17 +22,21 @@
         height: auto;
     }
 
-    // Drawn like the kit's sidebar brand mark (an accent gradient tile with the
-    // accent's ink on it), at sign-in size.
-    &__mark {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 52px;
-        height: 52px;
-        border-radius: var(--ntn-radius-xl, 14px);
-        color: var(--ntn-accent-fg, #fff);
-        background: linear-gradient(140deg, var(--ntn-accent-600, #5b4fd6), var(--ntn-accent-400, #8f84f7));
-        box-shadow: 0 10px 30px -10px var(--ntn-accent-glow, rgba(110, 96, 240, 0.55));
+    // The one [data-theme] selector in the module CSS (see resources/scss/README.md).
+    // Tokens can recolour, but they cannot pick between two image files. The layout
+    // and the boot script always set data-theme on <html>, so light is shown until
+    // it says dark.
+    &__logo--dark {
+        display: none;
+    }
+
+    @at-root [data-theme="dark"] & {
+        .login-brand__logo--light {
+            display: none;
+        }
+
+        .login-brand__logo--dark {
+            display: block;
+        }
     }
 }

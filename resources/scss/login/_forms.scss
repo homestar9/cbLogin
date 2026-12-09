@@ -6,6 +6,11 @@
 // login-buttons: the stack of actions at the end of a form. The buttons are kit
 // buttons (#p#-btn … #p#-btn--block); this only spaces them.
 //
+// login-passkey, login-sso: the passkey and "Sign in with ..." blocks under the login
+// form (views/main/_passkey.cfm, _sso.cfm). They sit after the form's card body, so they
+// take the body's gutter on every side but the top; a second full body would leave a
+// double gap above the divider.
+//
 // login-captcha-wrapper: holds the human verifier's widget. reCAPTCHA v2 renders a
 // fixed 304px iframe, wider than the card body on a 320px phone. Below that width
 // the widget is scaled down to fit instead of overflowing the card. hCaptcha and
@@ -20,6 +25,11 @@
     flex-direction: column;
     gap: var(--ntn-space-2, 8px);
     margin-top: var(--ntn-space-5, 20px);
+}
+
+.login-passkey,
+.login-sso {
+    padding: 0 var(--ntn-gutter, 20px) var(--ntn-gutter, 20px);
 }
 
 .login-captcha-wrapper {
