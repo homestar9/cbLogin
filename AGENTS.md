@@ -26,13 +26,13 @@ Both columns are correct. Leave the right-hand column alone when you see it.
 
 ```
 ModuleConfig.cfc            settings (settingDefaults), WireBox bindings, interception points
-config/Router.cfc           /login, /login/reset, /login/update, /login/two-factor, /login/passkey, /logout
-handlers/                   BaseHandler, Main, Reset, Update, TwoFactor, Passkeys, Logout, Errors, Widgets
+config/Router.cfc           /login, /login/reset, /login/update, /login/two-factor, /login/passkey, /login/sso, /logout
+handlers/                   BaseHandler, Main, Reset, Update, TwoFactor, Passkeys, Sso, Logout, Errors, Widgets
 interceptors/LoginSecurity  the only interceptor: remember-me recall, throttling, audit writes
-interfaces/                 ILoginUser, ILoginAuditService, IHumanVerifier, ILoginThemeProvider, ITwoFactorProvider, IPasskeyProvider
+interfaces/                 ILoginUser, ILoginAuditService, IHumanVerifier, ILoginThemeProvider, ITwoFactorProvider, IPasskeyProvider, ISsoProvider
 models/LoginService.cfc     the orchestrator; every handler delegates here
 models/AccentPalette.cfc    styling.accent -> the kit's accent ramp
-models/testing/             mock verifier, theme, two-factor and passkey providers (specs only)
+models/testing/             mock verifier, theme, two-factor, passkey and SSO providers (specs only)
 views/                      one folder per handler, one file per action, plus emails/ and shared/
 layouts/Main.cfm            the layout for every login page; prints prc.theme, decides nothing
 udf/                        parseRelocation and other helpers
@@ -79,8 +79,9 @@ These apply everywhere in the repo.
    - `qb` or `cbsecurity`. Both are test-only and live in `test-harness/box.json`. A host on Quick already carries qb, and a second nested copy confuses WireBox.
    - OriginGuard. Hosts opt in.
    - cbpasskeys or any other passkey verifier. The host installs its own; the harness pins one for tests.
+   - loginSso or any other SSO protocol code. It depends on cblogin, never the reverse.
    - Anything for two-factor codes (TOTP, QR, SMS). That belongs to the host's provider.
-3. **Every state-changing action is POST-only**, and `config/Router.cfc` stays verb-agnostic with `valuePairTranslation( false )` on every route. Details in `handlers/AGENTS.md`.
+3. **Every state-changing action is POST-only**, and `config/Router.cfc` stays verb-agnostic with `valuePairTranslation( false )` on every route. The one exception is `Sso.callback`: the identity provider returns the browser with a GET, so the single-use, session-bound `state` guards it instead. Details in `handlers/AGENTS.md`.
 4. **One home per decision.** Call these; never re-implement the logic at the call site:
 
    | Decision | Home |
@@ -144,7 +145,7 @@ After editing a singleton such as `LoginService`, hit `?fwreinit=1` before trust
 
 - Every method, public or private, has a javadoc block with an `@param` line per argument.
 - Inject with `property name="x" inject`, not `getInstance()`.
-- New handlers are plural nouns.
+- New handlers are plural nouns. `Sso` is the exception: there is no plural of a way in.
 - A new route calls `valuePairTranslation( false )`. Request values arrive by query string or form field.
 - A code comment states the rule and its reason next to the code it governs. That is the first home for a tripwire.
 

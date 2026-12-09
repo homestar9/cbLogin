@@ -28,6 +28,13 @@ component {
         newRoute( "/passkey/:anything" ).to( "errors.onMissingPage" );
         newRoute( "/passkey/" ).to( "passkeys.index" );
 
+        // single sign-on: the button POST that leaves for the identity provider, and the
+        // GET the identity provider sends the browser back to
+        newRoute( "/sso/start/:anything" ).to( "errors.onMissingPage" );
+        newRoute( "/sso/start/" ).to( "sso.start" );
+        newRoute( "/sso/callback/:anything" ).to( "errors.onMissingPage" );
+        newRoute( "/sso/callback/" ).to( "sso.callback" );
+
         // catch all for missing pages
         newRoute( "/:anything" ).to( "errors.onMissingPage" );
 

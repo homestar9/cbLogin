@@ -440,7 +440,10 @@ own test suite. It checks the lockout and the send limit against your provider.
   storage cbAuth uses. Do not point cbAuth at cookie storage.
 - **A passkey sign-in never asks for a code.** The module requires the passkey
   to verify the user (a PIN or biometric), so it is already two factors.
-  `getMethods()` is not called for it. `via` is always "password" today.
+  `getMethods()` is not called for it.
+- **A single sign-on asks for a code** like a password does. `getMethods()`
+  receives `via: "sso"` instead of `"password"`, so your provider can skip the
+  step for it (see "Single sign-on").
 
 ## Passkeys
 
@@ -589,6 +592,82 @@ own test suite and override its helpers to point at your provider.
 - **Cross-site requests.** A forged POST cannot sign anyone in, because the
   passkey signs a challenge kept in the visitor's own session. Install
   OriginGuard to refuse such requests outright.
+
+## Single sign-on
+
+Single sign-on adds "Sign in with Google" (or another identity provider)
+buttons under the login form. It is off by default.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `sso.provider` | Empty | WireBox name of your `ISsoProvider`. Empty means no buttons. |
+| `sso.pendingSeconds` | `600` | How long a visitor has to finish signing in at the identity provider. |
+
+### Who does what
+
+- **The login module** shows one button per identity provider, sends the
+  browser there from `/login/sso/start/` (POST), and finishes the login when
+  the browser comes back to `/login/sso/callback/` (GET). It makes the one-time
+  `state` value that ties the two together, keeps the return target in the
+  session, and applies throttling, audit, the two-factor step and
+  `canAuthenticate()` as it does for a password.
+- **Your provider** speaks the identity provider's protocol and decides which of
+  your users an outside account belongs to.
+
+The module ships no production provider. The
+[loginSso](https://forgebox.io/view/loginSso) module is one: it signs users in
+with Google through OpenID Connect and links a Google account to an existing
+user. Install it, configure Google, and set:
+
+```cfc
+moduleSettings = {
+    cblogin = {
+        sso = { provider = "SsoProvider@loginSso" }
+    }
+};
+```
+
+To write your own, implement `cblogin.interfaces.ISsoProvider`. Its three
+methods and their rules are documented in that file. Copy
+`ISsoProviderComplianceTest` from the module's test harness into your own test
+suite and override its helpers to point at your provider.
+
+### Register the callback URL
+
+The identity provider only sends the browser back to a URL you registered with
+it. Register exactly `https://<your host>/login/sso/callback/` (with your app's
+path prefix, if any). It must match per host and scheme, so register each
+environment separately.
+
+The module builds that URL the same way it builds email links. **Set
+`email.linkBaseUrl` in production**, especially behind a proxy. Without it the
+URL is built from the request's Host header, which a client can forge (see
+"Protect reset links").
+
+### How it behaves
+
+- **A refused sign-in counts as a failed login attempt.** That covers an
+  unknown account, a cancelled sign-in, a `state` that does not match, and a
+  replayed or expired callback. The visitor sees one message for every reason,
+  so nothing reveals whether an account exists. The audit row names the
+  provider as `sso:<id>`, with the reason as its message.
+- **A broken provider refuses the sign-in without counting it.** That covers
+  an identity provider outage and any unexpected error. A provider that fails
+  while listing its buttons only hides them; the password form keeps working.
+- **Each callback works once.** The pending sign-in is removed from the session
+  before anything is checked, and `state` must match it exactly.
+- **The two-factor step still applies.** A user with 2FA goes to the code page
+  after the identity provider, and `getMethods()` receives `via: "sso"`. Return
+  no methods for `via: "sso"` if you trust your identity provider's own second
+  step.
+- **No remember-me and no human check.** The identity provider runs its own
+  checks. The IP block still applies.
+- **The session cookie must be sent on the way back.** The identity provider
+  returns the visitor with a top-level GET from its own site. A session cookie
+  set to `SameSite=Strict` is not sent on that request, so every callback fails.
+  Use `Lax` (the usual default).
+- **Logging out is local.** It ends the session in your application only. The
+  visitor stays signed in at the identity provider.
 
 ## Response security headers
 
@@ -1062,6 +1141,7 @@ Available keys and defaults:
 | `views.updateIndex` | `update/index` |
 | `views.twoFactorIndex` | `twofactor/index` |
 | `views.mainPasskey` | `main/_passkey` |
+| `views.mainSso` | `main/_sso` |
 | `views.errorsOnBlockedRequest` | `errors/onBlockedRequest` |
 | `views.errorsOnMissingPage` | `errors/onMissingPage` |
 | `views.emailReset` | `emails/passwordReset` |

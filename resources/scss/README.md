@@ -10,7 +10,7 @@ The login screens use the [Nocturne UI kit](https://github.com/homestar9/nocturn
 | `standalone.scss` | The stylesheet a standalone install ships: the kit, its fonts, then the module blocks. |
 | `login.scss` | The module blocks only, for a host that brings the kit itself (`settings.themeProvider`). |
 | `login/_fonts.scss` | Inter and JetBrains Mono `@font-face` rules, served by the module. |
-| `login/_*.scss` | The module blocks: `login-theme`, `login-backdrop`, `login-shell`, `login-brand`, `login-meta`, `login-messages`, `login-buttons`, `login-captcha-wrapper`, `login-passkey`, `login-svg`. |
+| `login/_*.scss` | The module blocks: `login-theme`, `login-backdrop`, `login-shell`, `login-brand`, `login-meta`, `login-messages`, `login-buttons`, `login-captcha-wrapper`, `login-passkey`, `login-sso`, `login-svg`. |
 
 The kit itself is generated, not stored here. `vite.config.js` builds it into the gitignored
 `resources/kits/nocturne/` on every `npm run build` or `npm run dev`, with class prefix `login`

@@ -39,6 +39,9 @@ component
         // Shows the passkey button (views/main/_passkey.cfm). The challenge itself is
         // issued later, by a POST to Passkeys.options, when the script asks for it.
         prc.passkeysEnabled = loginService.hasPasskeyProvider();
+        // The "Sign in with ..." buttons (views/main/_sso.cfm). Asked only of a visitor
+        // who can use them; a broken provider returns [] and the password form stays.
+        prc.ssoButtons = loginService.isLoggedIn() ? [] : loginService.getSsoButtons();
 
         // Prepare the Continue button for an authenticated visitor.
         // An empty URL hides the button.

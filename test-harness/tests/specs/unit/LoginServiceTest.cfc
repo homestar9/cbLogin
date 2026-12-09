@@ -7,6 +7,16 @@
  */
 component extends="tests.resources.BaseUnitSpec" {
 
+    /**
+     * deletedKeys
+     * Returns the session keys the stub storage was asked to delete, in order.
+     */
+    private array function deletedKeys() {
+        return variables.mockStorage.$callLog().delete.map( function( call ) {
+            return call[ 1 ];
+        } );
+    }
+
     function run() {
 
         describe( "LoginService", function() {
@@ -335,7 +345,7 @@ component extends="tests.resources.BaseUnitSpec" {
 
                     expect( mockAuth.$once( "login" ) ).toBeTrue();
                     expect( model.$count( "rememberMe" ) ).toBe( 0 );
-                    expect( mockStorage.$once( "delete" ) ).toBeTrue();
+                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__pendingSso" ] );
                 } );
 
                 it( "completeLogin() saves a remember-me token only when asked", function() {
@@ -359,7 +369,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     } ).toThrow( type = "notAuthenticatable" );
 
                     expect( mockAuth.$count( "login" ) ).toBe( 0 );
-                    expect( mockStorage.$once( "delete" ) ).toBeTrue();
+                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__pendingSso" ] );
                 } );
 
             } );

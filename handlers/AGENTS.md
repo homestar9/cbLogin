@@ -19,8 +19,8 @@ The human check runs in `BaseHandler.verifyHumanOrFail()`, after `validateOrFail
 
 | Name | Announced | Data |
 | --- | --- | --- |
-| `onLoginSecurityCheck` | Every login, reset, update and passkey preHandler | `{}` |
-| `onLoginAttempt` | After every login submit, every wrong 2FA code and every passkey sign-in (username `""` when refused) | `{ username, success, message }` |
+| `onLoginSecurityCheck` | Every login, reset, update, passkey and SSO preHandler | `{}` |
+| `onLoginAttempt` | After every login submit, every wrong 2FA code, every passkey sign-in (username `""` when refused) and every SSO sign-in (username `sso:<providerId>` when refused) | `{ username, success, message }` |
 | `onPasswordResetAttempt` | After every reset request | `{ emailAddress, success: false, message }` |
 | `onPasswordUpdateAttempt` | After a reset-key failure or a successful update | `{ emailAddress, success, message }` |
 | `onLogOut` | On logout | `{ username, success, message }` |
@@ -49,6 +49,16 @@ It runs on every `/login/` request, GET and POST, and stores the result of one `
 ## Passkeys
 
 `Passkeys.options` (POST) returns JSON options and is never an attempt. `Passkeys.index` (POST) checks the credential (16 KB cap, `type`, `id == rawId`), then `verifyPasskey()`, then `completeLogin( user, { via: "passkey" } )`. `passkeyRejected` is a failed `onLoginAttempt`; `passkeyUnavailable` is not counted. Show one generic message for every refusal. No human check on this path, on purpose. The target goes through `resolveRedirectTarget()`.
+
+## Single sign-on
+
+`Sso.start` (POST) checks the posted `provider` against `getSsoButtons()`, resolves the target through `resolveRedirectTarget()`, builds the callback URL with `buildEmailLink()` (never the Host header), calls `startSso()` and relocates to the identity provider with `addToken = false`. `Sso.callback` (GET, on purpose) calls `takePendingSso()` FIRST, so a callback is single use, then `finishSso()`, then `startTwoFactorIfRequired( user, { via: "sso", target } )` or `completeLogin( user, { via: "sso" } )`.
+
+- The handler is named after the way in, not a plural noun, and its callback is a GET: the identity provider sends the browser back with one. The session-bound `state` guards it.
+- `ssoRejected` is a failed `onLoginAttempt` with username `sso:<providerId>`; `ssoUnavailable` and `twoFactorUnavailable` are not counted. Show one generic message for every refusal.
+- A 2FA hand-off writes one `createAttempt( success: true )` row ("SSO accepted, two-factor code required") and announces nothing, as `Main` does for a password.
+- Both actions throw `NotFound` when `sso.provider` is empty, so the routes 404. No human check and no remember-me on this path.
+- A logged-in visitor on the callback has the pending sign-in cleared, as on the code page.
 
 ## Already-logged-in panel
 
