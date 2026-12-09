@@ -26,13 +26,13 @@ Both columns are correct. Leave the right-hand column alone when you see it.
 
 ```
 ModuleConfig.cfc            settings (settingDefaults), WireBox bindings, interception points
-config/Router.cfc           /login, /login/reset, /login/update, /login/two-factor, /logout
-handlers/                   BaseHandler, Main, Reset, Update, TwoFactor, Logout, Errors, Widgets
+config/Router.cfc           /login, /login/reset, /login/update, /login/two-factor, /login/passkey, /logout
+handlers/                   BaseHandler, Main, Reset, Update, TwoFactor, Passkeys, Logout, Errors, Widgets
 interceptors/LoginSecurity  the only interceptor: remember-me recall, throttling, audit writes
-interfaces/                 ILoginUser, ILoginAuditService, IHumanVerifier, ILoginThemeProvider, ITwoFactorProvider
+interfaces/                 ILoginUser, ILoginAuditService, IHumanVerifier, ILoginThemeProvider, ITwoFactorProvider, IPasskeyProvider
 models/LoginService.cfc     the orchestrator; every handler delegates here
 models/AccentPalette.cfc    styling.accent -> the kit's accent ramp
-models/testing/             mock verifier, theme provider and two-factor provider (specs only)
+models/testing/             mock verifier, theme, two-factor and passkey providers (specs only)
 views/                      one folder per handler, one file per action, plus emails/ and shared/
 layouts/Main.cfm            the layout for every login page; prints prc.theme, decides nothing
 udf/                        parseRelocation and other helpers
@@ -78,6 +78,7 @@ These apply everywhere in the repo.
 2. **Dependency boundaries.** Runtime: cbauth, mixr, cbmailservices, cbvalidation, cbmessagebox, and optional rememberMe. Never add to the module's `box.json`:
    - `qb` or `cbsecurity`. Both are test-only and live in `test-harness/box.json`. A host on Quick already carries qb, and a second nested copy confuses WireBox.
    - OriginGuard. Hosts opt in.
+   - cbpasskeys or any other passkey verifier. The host installs its own; the harness pins one for tests.
    - Anything for two-factor codes (TOTP, QR, SMS). That belongs to the host's provider.
 3. **Every state-changing action is POST-only**, and `config/Router.cfc` stays verb-agnostic with `valuePairTranslation( false )` on every route. Details in `handlers/AGENTS.md`.
 4. **One home per decision.** Call these; never re-implement the logic at the call site:

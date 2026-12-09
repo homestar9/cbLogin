@@ -78,7 +78,17 @@ The module owns the step between "password accepted" and "logged in". The host's
 - Keep no attempt or send counters. A session counter resets when the password is posted again. Per-user lockout and send caps are provider duties, checked by `ITwoFactorProviderComplianceTest`.
 - Reload the pending user with `getUserService().retrieveUserById()`. `getUserById()` declares a numeric id and throws on BoxLang for string ids.
 
-`completeLogin( user, context )` is the single login ending for every new way in (passkeys, SSO). Each new way in gets its own handler, routes, `settings.<feature>.provider`, mock and compliance spec, and finishes here with its own `via` value. `ITwoFactorProvider.getMethods()` receives `via`, so a host can skip the second step for a way in that already had one. `completeLogin()` does not announce or relocate; the handler does. The password path for users without 2FA deliberately does not go through it.
+`completeLogin( user, context )` is the single login ending for every new way in (passkeys, SSO). Each new way in gets its own handler, routes, `settings.<feature>.provider`, mock and compliance spec, and finishes here with its own `via` value. `ITwoFactorProvider.getMethods()` receives `via`, so a host can skip the second step for a way in that already had one. Passkeys (`via: "passkey"`) skip it in the module instead, because user verification is required. `completeLogin()` does not announce or relocate; the handler does. The password path for users without 2FA deliberately does not go through it.
+
+## Passkeys
+
+The module owns the challenge; the host's `IPasskeyProvider` owns the WebAuthn checks and the credentials. Host-facing behavior is in `docs/configuration.md` ("Passkeys").
+
+- Open challenges live in `SessionStorage@cbauth` under `PASSKEY_CHALLENGES_KEY` as an array of `{ challenge, expiresAt }`, capped at `PASSKEY_CHALLENGE_LIMIT`. An array, not a struct keyed by challenge: struct keys are case-insensitive and base64url is not. Compare with `compare()`.
+- `verifyPasskey()` removes the challenge BEFORE calling the provider, so it is single use whatever the provider does.
+- `issuePasskeyOptions()` FAILS SOFT (hide the button, keep the password form). `verifyPasskey()` FAILS CLOSED: `passkeyUnavailable`, not counted.
+- Refuse unless `verified` AND `userVerified`. A passkey login skips 2FA, so it must already be two factors. Do not call `getTwoFactorMethods()` for it.
+- A missing user is a `passkeyRejected`, the same as a bad signature. The reason goes to the audit message only.
 
 ## Remember-me: `attemptRememberMeRecall()`
 

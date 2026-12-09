@@ -768,7 +768,7 @@ component extends="tests.resources.BaseIntegrationSpec" appMapping="root" {
                     expect( event.getStatusCode() ).toBe( 200 );
 
                     var doc   = parseHtml( event.getRenderedContent() );
-                    var field = doc.select( 'input[name=target]' );
+                    var field = doc.select( '##login-form input[name=target]' );
 
                     expect( field.len() ).toBe( 1, "expected the hidden target field" );
                     expect( field.first().attr( "value" ) ).toBe( "/admin/secret/" );
@@ -805,7 +805,7 @@ component extends="tests.resources.BaseIntegrationSpec" appMapping="root" {
                     expect( event.getStatusCode() ).toBe( 200 );
 
                     var doc   = parseHtml( event.getRenderedContent() );
-                    var field = doc.select( 'input[name=target]' );
+                    var field = doc.select( '##login-form input[name=target]' );
 
                     expect( field.len() ).toBe( 1, "expected the hidden target field" );
                     expect( field.first().attr( "value" ) ).toBe( "/admin/secret/" );
