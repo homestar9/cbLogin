@@ -73,6 +73,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A bad security-header setting is logged once (LOGIN-15).** An unknown
+  `securityHeaders.frameOptions` or `referrerPolicy`, or a
+  `contentSecurityPolicy` with a line break, was logged on every page view.
+  It is now logged once per value until the next reinit. The headers that are
+  sent do not change.
 - The `mailService` setting is now honored. The module used
   `mailService@cbmailservices` whatever the setting said.
 - The password-changed email encodes the user's display name.

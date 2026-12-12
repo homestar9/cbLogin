@@ -14,6 +14,8 @@ component
 
     property name="logger" inject="logbox:logger:{this}";
 
+    include "../udf/warnOnce.cfm";
+
 
     /**
      * resolve
@@ -25,7 +27,9 @@ component
      * Every value is checked before it is emitted. An unrecognized
      * `frameOptions` or `referrerPolicy` value is dropped and logged rather than
      * sent, because a typo that silently disables a security header is worse
-     * than a missing one you can see in the log. Values containing a carriage
+     * than a missing one you can see in the log. Each bad value is logged once
+     * (`warnOnce()`), not on every page view: settings are fixed for the life of
+     * the app, and this runs on every request. Values containing a carriage
      * return or line feed are dropped as well, which blocks response splitting
      * through a host's configuration.
      *
@@ -59,7 +63,10 @@ component
             if ( frameIdx ) {
                 headers[ "X-Frame-Options" ] = uCase( frame );
             } else {
-                logger.warn( "login: unknown securityHeaders.frameOptions '#frame#'; header not sent. Valid values: DENY, SAMEORIGIN." );
+                warnOnce(
+                    "header:frameOptions:" & lCase( left( frame, 64 ) ),
+                    "login: unknown securityHeaders.frameOptions '#frame#'; header not sent. Valid values: DENY, SAMEORIGIN."
+                );
             }
         }
 
@@ -69,7 +76,10 @@ component
             if ( referrerIdx ) {
                 headers[ "Referrer-Policy" ] = listGetAt( validReferrer, referrerIdx );
             } else {
-                logger.warn( "login: unknown securityHeaders.referrerPolicy '#referrer#'; header not sent. Valid values: #validReferrer#." );
+                warnOnce(
+                    "header:referrerPolicy:" & lCase( left( referrer, 64 ) ),
+                    "login: unknown securityHeaders.referrerPolicy '#referrer#'; header not sent. Valid values: #validReferrer#."
+                );
             }
         }
 
@@ -125,7 +135,11 @@ component
     private boolean function isEmittableHeaderValue( required string name, required string value ) {
 
         if ( findOneOf( chr( 13 ) & chr( 10 ), arguments.value ) ) {
-            logger.warn( "login: securityHeaders value for '#arguments.name#' contains a line break; header not sent." );
+            // Keyed by the header name only, so a CR or LF never lands in a memo key.
+            warnOnce(
+                "header:crlf:" & arguments.name,
+                "login: securityHeaders value for '#arguments.name#' contains a line break; header not sent."
+            );
             return false;
         }
 

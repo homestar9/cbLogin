@@ -149,6 +149,51 @@ component extends="tests.resources.BaseUnitSpec" {
 
             } );
 
+            describe( "logging a bad setting", function() {
+
+                // resolve() runs on every request and settings never change at runtime,
+                // so each bad value is logged once, not on every page view.
+                beforeEach( function() {
+                    // Register every method before counting: $count returns -1 for a
+                    // method that was never stubbed.
+                    variables.mockLogger = createStub();
+                    mockLogger.$( "warn" );
+                    mockLogger.$( "error" );
+                    model.$property( "logger", "variables", mockLogger );
+                } );
+
+                it( "warns once about an unknown frameOptions value", function() {
+                    model.resolve( { frameOptions : "ALLOW-FROM x" } );
+                    model.resolve( { frameOptions : "ALLOW-FROM x" } );
+
+                    expect( mockLogger.$count( "warn" ) ).toBe( 1 );
+                } );
+
+                it( "warns once about an unknown referrerPolicy value", function() {
+                    model.resolve( { referrerPolicy : "nope" } );
+                    model.resolve( { referrerPolicy : "nope" } );
+
+                    expect( mockLogger.$count( "warn" ) ).toBe( 1 );
+                } );
+
+                it( "warns once about a CSP with a line break", function() {
+                    model.resolve( { contentSecurityPolicy : "default-src 'self'#chr( 13 )##chr( 10 )#X-Evil: 1" } );
+                    model.resolve( { contentSecurityPolicy : "default-src 'self'#chr( 13 )##chr( 10 )#X-Evil: 1" } );
+
+                    expect( mockLogger.$count( "warn" ) ).toBe( 1 );
+                } );
+
+                it( "warns again for a different bad value", function() {
+                    // The memo key holds the value, so a new typo after a config change and
+                    // reinit is never hidden behind the old one.
+                    model.resolve( { frameOptions : "ALLOW-FROM x" } );
+                    model.resolve( { frameOptions : "SAMEORGIN" } );
+
+                    expect( mockLogger.$count( "warn" ) ).toBe( 2 );
+                } );
+
+            } );
+
             describe( "emit()", function() {
 
                 it( "sends nothing when every header is disabled", function() {

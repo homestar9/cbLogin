@@ -48,7 +48,7 @@ The interceptor and the audit service both call `getIpAddress()`, so throttling 
 
 ## Security headers: `SecurityHeaders.cfc`
 
-Validating, shaped like the theme. `LoginService.resolveSecurityHeaders()` delegates to `SecurityHeaders.resolve()`. `applyLayout()` publishes the result as `prc.securityHeaders` and sends it through `SecurityHeaders.emit()`.
+Validating, shaped like the theme; each bad value is logged once through `warnOnce()`, never per request. `LoginService.resolveSecurityHeaders()` delegates to `SecurityHeaders.resolve()`. `applyLayout()` publishes the result as `prc.securityHeaders` and sends it through `SecurityHeaders.emit()`.
 
 - Emit from `applyLayout()`, never from a view. A host can replace the layout. `applyLayout()` runs from `BaseHandler.aroundHandler` before the action, and `Errors` extends `BaseHandler`, so the 403 and 404 pages get the headers too.
 - Call `event.setHTTPHeader( name = ..., value = ... )` with named arguments. It replaces an existing header (`cfheader` appends), and a positional call sets a status code instead.
