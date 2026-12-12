@@ -475,7 +475,8 @@ component extends="tests.resources.BaseUnitSpec" {
                     mockStorage.$( "get", { userId: 42, expiresAt: 1000, methodId: "totp" } );
 
                     expect( model.getPendingTwoFactor() ).toBeEmpty();
-                    expect( mockStorage.$once( "delete" ) ).toBeTrue();
+                    // The pending login, and the set-up step held for it.
+                    expect( mockStorage.$count( "delete" ) ).toBe( 2 );
                 } );
 
                 it( "updatePendingTwoFactor() saves changes but never the user or the expiry", function() {
@@ -532,7 +533,7 @@ component extends="tests.resources.BaseUnitSpec" {
 
                     expect( mockAuth.$once( "login" ) ).toBeTrue();
                     expect( model.$count( "rememberMe" ) ).toBe( 0 );
-                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__pendingSso" ] );
+                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__twoFactorSetupStep", "login__pendingSso" ] );
                 } );
 
                 it( "completeLogin() saves a remember-me token only when asked", function() {
@@ -556,7 +557,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     } ).toThrow( type = "notAuthenticatable" );
 
                     expect( mockAuth.$count( "login" ) ).toBe( 0 );
-                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__pendingSso" ] );
+                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__twoFactorSetupStep", "login__pendingSso" ] );
                 } );
 
             } );

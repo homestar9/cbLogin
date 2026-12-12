@@ -600,7 +600,9 @@ Check the following:
 | `/login/update/` | Choose a new password | POST |
 | `/login/two-factor/` | Enter a two-factor code (only when a provider is configured) | POST |
 | `/login/two-factor/send/` | Send a new code or switch method | POST only |
-| `/login/two-factor/finish/` | Finish a login after required two-factor set-up (only when `twoFactor.enrolment.event` is set) | POST only |
+| `/login/two-factor/setup/` | The built-in two-factor set-up page (only when `twoFactor.enrolment.enabled` is on and `twoFactor.enrolment.event` is empty) | GET |
+| `/login/two-factor/setup/start/`, `/confirm/`, `/resend/` | Start setting up a method, confirm its code, send a new code | POST only |
+| `/login/two-factor/finish/` | Finish a login after required two-factor set-up | POST only |
 | `/login/passkey/options/` | Get a passkey challenge (only when a provider is configured) | POST only |
 | `/login/passkey/` | Sign in with a passkey | POST only |
 | `/login/sso/start/` | Leave for an identity provider (only when a provider is configured) | POST only |
@@ -753,9 +755,12 @@ methods: list a user's methods, send a code, and check a code. Users with no
 methods log in with a password as before. A remembered user is not asked for a
 code again until their remember-me cookie expires.
 
-To make some users set up 2FA before their first login ends, name your own
-set-up page in `twoFactor.enrolment.event` and add
-`cblogin.interfaces.ITwoFactorEnrolment` to your provider. See
+To make some users set up 2FA before their first login ends, set
+`twoFactor.enrolment.enabled` to `true` and add
+`cblogin.interfaces.ITwoFactorEnrolment` and
+`cblogin.interfaces.ITwoFactorEnrolmentSteps` to your provider. The module then
+draws the set-up page itself (method picker, QR code, recovery codes). You can
+still use your own page instead with `twoFactor.enrolment.event`. See
 [Required set-up at login](docs/configuration.md#required-set-up-at-login).
 
 Your provider must lock a user out after repeated wrong codes and limit how many

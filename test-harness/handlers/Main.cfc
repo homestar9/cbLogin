@@ -51,9 +51,11 @@ component{
      * specs (test-harness/browser/). Resets MockTwoFactorProvider@cblogin first, so
      * the user starts without 2FA on every run. Harness only: answers loopback
      * requests and nothing else. Pass clear=1 to put the mock back to its defaults.
+     * Pass builtin=1 to use the module's built-in set-up page instead of the
+     * harness page (handlers/Enrol.cfc); clear=1 switches back.
      *
      * @event The request context.
-     * @rc The request collection; reads `clear`.
+     * @rc The request collection; reads `clear` and `builtin`.
      * @prc The private request collection.
      */
     function browserEnrolUser( event, rc, prc ) {
@@ -65,9 +67,16 @@ component{
         var email    = "enrol@domain.com";
         var provider = getInstance( "MockTwoFactorProvider@cblogin" ).reset();
 
+        var settings = getInstance( "coldbox:moduleSettings:cblogin" );
+        var builtin  = ( event.getValue( "builtin", false ) && !event.getValue( "clear", false ) ) ? true : false;
+
         if ( !event.getValue( "clear", false ) ) {
             provider.setMustEnrolUsernames( [ email ] );
         }
+
+        // The harness default is its own page; the built-in page needs `event` empty.
+        settings.twoFactor.enrolment.event   = builtin ? "" : "enrol.index";
+        settings.twoFactor.enrolment.enabled = builtin;
 
         return event.renderData( type = "json", data = { "username" : email, "mustEnrol" : provider.getMustEnrolUsernames() } );
     }

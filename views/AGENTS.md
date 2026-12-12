@@ -18,9 +18,13 @@ Every view starts with `<cfset p = prc.theme.prefix>` (or `p = prc.theme.prefix`
 ## Overrides a host can make
 
 - Shadow a view at `views/modules/cblogin/<folder>/<file>.cfm` in the host app (`viewParentLookup`). The plain `views/<path>` location only wins when the module ships no such view, which it always does here. `test-harness/views/modules/cblogin/errors/onMissingPage.cfm` is the demo, asserted by `ViewOverrideTest`. Renaming or moving a view is a breaking change.
-- Remap through `settings.views.<key>`. Keys mirror handler plus action: `layout`, `mainIndex`, `mainForm`, `mainAlready`, `resetIndex`, `resetForm`, `updateIndex`, `twoFactorIndex`, `mainPasskey`, `mainSso`, `errorsOnBlockedRequest`, `errorsOnMissingPage`, `emailReset`, `emailUpdated`. An unknown key throws `login.UnknownViewConfigKey`. `LoginService` reads the two email keys directly.
+- Remap through `settings.views.<key>`. Keys mirror handler plus action: `layout`, `mainIndex`, `mainForm`, `mainAlready`, `resetIndex`, `resetForm`, `updateIndex`, `twoFactorIndex`, `twoFactorSetupIndex`, `mainPasskey`, `mainSso`, `errorsOnBlockedRequest`, `errorsOnMissingPage`, `emailReset`, `emailUpdated`. An unknown key throws `login.UnknownViewConfigKey`. `LoginService` reads the two email keys directly.
 
 A new view gets folder and file names that mirror its handler and action, a key above, and a row in `docs/configuration.md` ("Remap a view").
+
+## The built-in set-up page
+
+`twofactorsetup/index.cfm` draws every screen (`prc.setup.screen`: pick, destination, step, codes, done) and encodes every provider value. The QR code is a `data-login-qr` holder that `components/setupPage.js` fills with an SVG built from DOM nodes; never print provider HTML or a QR image from an outside service.
 
 ## Logout is a form
 

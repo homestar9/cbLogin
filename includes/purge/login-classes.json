@@ -42,6 +42,10 @@
 		"progress__label",
 		"progress__track",
 		"progress__value",
+		"radio",
+		"radio-group",
+		"radio__desc",
+		"radio__label",
 		"stack"
 	],
 	"moduleClasses": [
@@ -55,6 +59,12 @@
 		"login-messages",
 		"login-meta",
 		"login-passkey",
+		"login-setup-actions",
+		"login-setup-codes",
+		"login-setup-footer",
+		"login-setup-key",
+		"login-setup-qr",
+		"login-setup-saved",
 		"login-shell",
 		"login-shell__card",
 		"login-shell__head",

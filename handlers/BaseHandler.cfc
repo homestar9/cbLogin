@@ -218,4 +218,139 @@ component {
     }
 
 
+    /**
+     * finishEnrolment
+     *
+     * Ends a pending login once set-up is done, for `TwoFactor.finish` and the
+     * built-in set-up page. Reads `rc.enrolmentId`. The login ends only when
+     * the provider no longer requires set-up. A finish posted before set-up is
+     * done writes a failed audit row (so it counts toward the IP throttle, as
+     * every non-success does) but is not announced. A provider outage writes
+     * nothing, so it cannot block honest users.
+     *
+     * @event The current request context.
+     * @rc    The request collection.
+     * @prc   The private request collection.
+     */
+    private function finishEnrolment( event, rc, prc ) {
+
+        param rc.enrolmentId = "";
+
+        // A blocked IP is being sent to the 403 page by the security check.
+        if ( prc.keyExists( "blocked" ) && prc.blocked ) {
+            return;
+        }
+
+        // A stale pending login must never replace a live session.
+        if ( loginService.isLoggedIn() ) {
+            loginService.clearPendingTwoFactor();
+            relocate( argumentCollection = parseRelocation( settings.relocate.onAlreadyLoggedIn ) );
+            return;
+        }
+
+        var enrolmentId = isSimpleValue( rc.enrolmentId ) ? trim( rc.enrolmentId ) : "";
+        var finished    = {};
+
+        // Read first: a denied user's pending login is gone by the time the catch runs.
+        var pending     = loginService.getPendingTwoFactor();
+        var pendingUser = pending.isEmpty() ? "" : loginService.getPendingTwoFactorUser( pending );
+        var username    = ( isObject( pendingUser ) && pendingUser.isLoaded() ) ? pendingUser.getUsername() : "";
+
+        try {
+
+            finished = loginService.finishTwoFactorEnrolment( enrolmentId );
+
+        } catch ( twoFactorEnrolmentIncomplete e ) {
+
+            // Nothing left to set up here (expired, logged out, or another tab started a
+            // new login): start again. The other tab's set-up page is unaffected.
+            if ( !len( enrolmentId ) || loginService.getPendingEnrolment( enrolmentId ).isEmpty() ) {
+                relocateToLogin( prc );
+                return;
+            }
+
+            loginService.createAttempt(
+                username = username,
+                success  = false,
+                event    = event.getCurrentEvent(),
+                message  = "Two-factor set-up not finished"
+            );
+
+            cbMessagebox().setMessage(
+                type    = "error",
+                message = "Finish setting up two-factor login first."
+            );
+            relocateToEnrolment( prc );
+            return;
+
+        } catch ( twoFactorUnavailable e ) {
+
+            cbMessagebox().setMessage(
+                type    = "error",
+                message = "We could not complete your login right now. Please try again later."
+            );
+            relocateToEnrolment( prc );
+            return;
+
+        } catch ( notAuthenticatable e ) {
+
+            // The account was suspended during set-up. The pending login is already cleared.
+            announce( "onLoginAttempt", {
+                "username" : username,
+                "success"  : false,
+                "message"  : "Authentication denied by canAuthenticate()"
+            } );
+
+            var args = parseRelocation( settings.relocate.onAuthenticationDenied );
+            args[ "queryString" ] = "username=#urlEncodedFormat( username )#";
+            relocate( argumentCollection = args );
+            return;
+
+        }
+
+        announce( "onLoginAttempt", {
+            "username" : finished.user.getUsername(),
+            "success"  : true,
+            "message"  : "Login Successful (two-factor set up)"
+        } );
+
+        // The target was made safe by Main.resolveTarget() and kept server-side since.
+        relocate( argumentCollection = parseRelocation(
+            len( finished.target ) ? finished.target : settings.relocate.onLogin
+        ) );
+        return;
+
+    }
+
+
+    /**
+     * relocateToEnrolment
+     *
+     * Sends the browser to the set-up page of required set-up at login: the
+     * host's `twoFactor.enrolment.event` (an event or a URL) when set,
+     * otherwise the built-in page at /login/two-factor/setup/.
+     *
+     * @prc The private request collection.
+     */
+    private void function relocateToEnrolment( required struct prc ) {
+        if ( loginService.getTwoFactorEnrolmentPage() == "event" ) {
+            relocate( argumentCollection = parseRelocation( settings.twoFactor.enrolment.event ) );
+            return;
+        }
+        relocate( event = "#arguments.prc.entryPoint#.two-factor.setup." );
+    }
+
+
+    /**
+     * relocateToLogin
+     *
+     * Sends the browser back to the password form.
+     *
+     * @prc The private request collection.
+     */
+    private void function relocateToLogin( required struct prc ) {
+        relocate( event = "#arguments.prc.entryPoint#." );
+    }
+
+
 }

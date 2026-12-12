@@ -230,6 +230,7 @@ export default defineConfig( ( { mode } ) => {
 					"main-index":   "resources/js/main-index.js",
 					"reset-index":  "resources/js/reset-index.js",
 					"update-index": "resources/js/update-index.js",
+					"twofactorsetup-index": "resources/js/twofactorsetup-index.js",
 					// The kit + module blocks (standalone), and the module blocks
 					// alone (under a theme provider).
 					"standalone":     "resources/scss/standalone.scss",
@@ -252,6 +253,9 @@ export default defineConfig( ( { mode } ) => {
 						// every page shares). Naming it keeps the file from being
 						// auto-named after zxcvbn's internal `lib/main.js`.
 						if ( /node_modules[\\/]zxcvbn[\\/]/.test( id ) ) return "zxcvbn";
+						// The QR code library is only for the two-factor set-up page. Its own
+						// chunk keeps it out of the `vendor` chunk every login page loads.
+						if ( /node_modules[\\/]qrcode-generator[\\/]/.test( id ) ) return "qrcode";
 						if ( id.includes( "node_modules" ) ) return "vendor";
 					}
 				}

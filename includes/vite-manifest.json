@@ -1,4 +1,8 @@
 {
+  "_qrcode-QMPRWlhW.js": {
+    "file": "assets/qrcode-QMPRWlhW.js",
+    "name": "qrcode"
+  },
   "_reset-form-vG8B0M-8.js": {
     "file": "assets/reset-form-vG8B0M-8.js",
     "name": "reset-form",
@@ -63,6 +67,15 @@
       "_validatorDefaults-DCm0cMCE.js"
     ]
   },
+  "resources/js/twofactorsetup-index.js": {
+    "file": "assets/twofactorsetup-index-C47kT2Y0.js",
+    "name": "twofactorsetup-index",
+    "src": "resources/js/twofactorsetup-index.js",
+    "isEntry": true,
+    "imports": [
+      "_qrcode-QMPRWlhW.js"
+    ]
+  },
   "resources/js/update-index.js": {
     "file": "assets/update-index-BkmTLz2N.js",
     "name": "update-index",
@@ -98,12 +111,12 @@
     "isEntry": true
   },
   "resources/scss/login.scss": {
-    "file": "assets/login-CKQe3ug1.css",
+    "file": "assets/login-CTz1aNS9.css",
     "src": "resources/scss/login.scss",
     "isEntry": true
   },
   "resources/scss/standalone.scss": {
-    "file": "assets/standalone-C8Vk4KSb.css",
+    "file": "assets/standalone-0g4EttNG.css",
     "src": "resources/scss/standalone.scss",
     "isEntry": true
   }

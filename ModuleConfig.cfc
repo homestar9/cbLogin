@@ -88,6 +88,25 @@ component {
 	}
 
 	/**
+	 * afterAspectsLoad
+	 *
+	 * Runs once the whole app, every module included, has loaded: the first moment a
+	 * host's two-factor provider (often in a module of its own) can be built. Logs an
+	 * error now when the built-in set-up page is on but the provider lacks its step
+	 * methods, instead of at the first held login. Never throws.
+	 *
+	 * @event         The request context.
+	 * @interceptData The interception data (unused).
+	 */
+	function afterAspectsLoad( event, interceptData ){
+		try {
+			wirebox.getInstance( "LoginService@cblogin" ).auditTwoFactorEnrolment();
+		} catch ( any e ) {
+			// A boot check must never stop the app from starting.
+		}
+	}
+
+	/**
 	 * Fired when the module is unregistered and unloaded
 	 */
 	function onUnload(){
@@ -129,6 +148,7 @@ component {
                 emailUpdated           = "emails/passwordUpdated",    // post-update confirmation email
                 mainAlready            = "main/_already",             // already-logged-in panel rendered by main/index
                 twoFactorIndex         = "twofactor/index",           // TwoFactor.index (the code page of the second login step)
+                twoFactorSetupIndex    = "twofactorsetup/index",      // TwoFactorSetup (the built-in set-up page of required set-up at login)
                 mainPasskey            = "main/_passkey",             // passkey button + sign-in form partial (rendered by main/index when passkeys are on)
                 mainSso                = "main/_sso"                  // "Sign in with ..." buttons (rendered by main/index when the SSO provider lists any)
             },
@@ -193,10 +213,15 @@ component {
                 header         = "Two-Step Verification",
                 title          = "Verify",
                 pendingSeconds = 300, // how long a correct password stays valid while waiting for the code
-                // Required set-up at login. Empty `event` = off. When set, the provider must
-                // also implement cblogin.interfaces.ITwoFactorEnrolment, and a user it says
-                // must set up 2FA is sent to this host event (or URL) before the login ends.
+                // Required set-up at login. On when `enabled` is true OR `event` is set; the
+                // provider must then also implement cblogin.interfaces.ITwoFactorEnrolment,
+                // and a user it says must set up 2FA sets it up before the login ends.
+                // `event` set: your own set-up page (an event or URL). `event` empty: the
+                // module's own page at /login/two-factor/setup/, which needs the provider to
+                // implement cblogin.interfaces.ITwoFactorEnrolmentSteps too (without it,
+                // set-up stays off and an error is logged).
                 enrolment = {
+                    enabled        = false,
                     event          = "",
                     pendingSeconds = 600 // fixed window for the set-up page; never extended
                 }

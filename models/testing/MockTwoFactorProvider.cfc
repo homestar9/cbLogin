@@ -15,10 +15,16 @@
  * or the harness set-up page, calls `enrol( username )`. Empty `proofMethods`
  * means "set up straight after the password".
  *
+ * It also implements `cblogin.interfaces.ITwoFactorEnrolmentSteps`, so the
+ * module's built-in set-up page can run against it: an authenticator app
+ * (a "scan" step) and a text message (a "phone" method, a "code" step). The
+ * set-up code is `validCode`; a confirmed method enrols the user and returns
+ * `recoveryCodes`.
+ *
  * Auto-mapped via the `login` module namespace as `MockTwoFactorProvider@cblogin`.
  */
 component
-    implements="cblogin.interfaces.ITwoFactorProvider,cblogin.interfaces.ITwoFactorEnrolment"
+    implements="cblogin.interfaces.ITwoFactorProvider,cblogin.interfaces.ITwoFactorEnrolment,cblogin.interfaces.ITwoFactorEnrolmentSteps"
     singleton
     accessors="true"
 {
@@ -67,6 +73,26 @@ component
      * When true, `requiresEnrolment()` throws, to simulate unreadable storage.
      */
     property name="failingEnrolment" type="boolean";
+
+    /**
+     * The methods the built-in set-up page offers (`getEnrolmentMethods()`).
+     */
+    property name="enrolmentMethods" type="array";
+
+    /**
+     * The recovery codes a confirmed set-up returns. Empty = none.
+     */
+    property name="recoveryCodes" type="array";
+
+    /**
+     * Every `startEnrolment()` call, as `{ username, methodId, destination }`.
+     */
+    property name="enrolmentLog" type="array";
+
+    /**
+     * When true, the set-up step methods throw, to simulate a broken provider.
+     */
+    property name="failingSteps" type="boolean";
 
     /**
      * Every `sendCode()` call, as `{ username, methodId }`, so specs can prove a send happened.
@@ -123,6 +149,26 @@ component
             }
         ];
         variables.failingEnrolment = false;
+        variables.enrolmentMethods = [
+            {
+                "id"          : "totp",
+                "label"       : "Authenticator app",
+                "description" : "Use an app such as Google Authenticator or 1Password.",
+                "destination" : "",
+                "recommended" : true
+            },
+            {
+                "id"          : "sms",
+                "label"       : "Text message",
+                "description" : "We text a code to your phone.",
+                "destination" : "phone",
+                "recommended" : false
+            }
+        ];
+        variables.recoveryCodes     = [ "ABCD-EFGH", "IJKL-MNOP", "QRST-UVWX", "YZ23-4567" ];
+        variables.enrolmentLog      = [];
+        variables.failingSteps      = false;
+        variables.startedEnrolments = {};
         variables.validCode   = "123456";
         variables.maxFailures = 5;
         variables.maxSends    = 5;
@@ -236,6 +282,106 @@ component
 
         variables.failures[ username ] = failed + 1;
         return false;
+    }
+
+
+    /**
+     * getEnrolmentMethods
+     *
+     * Returns `enrolmentMethods`: what the built-in set-up page offers.
+     *
+     * @user    The user setting up two-factor login.
+     * @context How the user got this far.
+     */
+    array function getEnrolmentMethods( required any user, required struct context ) {
+        if ( variables.failingSteps ) {
+            throw( type = "MockTwoFactorProvider.Failing", message = "The mock provider was told to fail." );
+        }
+        return duplicate( variables.enrolmentMethods );
+    }
+
+    /**
+     * startEnrolment
+     *
+     * "totp" returns a scan step with a fixed secret. "sms" checks the phone
+     * number (digits, spaces and a leading +, 7 to 15 digits) and returns a
+     * code step sent to the masked number. Records each call.
+     *
+     * @user        The user setting up two-factor login.
+     * @methodId    The method to set up.
+     * @destination The phone number for "sms".
+     */
+    struct function startEnrolment( required any user, required string methodId, string destination = "" ) {
+        if ( variables.failingSteps ) {
+            throw( type = "MockTwoFactorProvider.Failing", message = "The mock provider was told to fail." );
+        }
+
+        var username = arguments.user.getUsername();
+        variables.enrolmentLog.append( { "username" : username, "methodId" : arguments.methodId, "destination" : arguments.destination } );
+
+        if ( arguments.methodId == "totp" ) {
+            variables.startedEnrolments[ username ] = "totp";
+            var secret = "JBSWY3DPEHPK3PXP";
+            return {
+                "kind"       : "scan",
+                "methodId"   : "totp",
+                "title"      : "Scan the QR code",
+                "prompt"     : "Scan this QR code with your authenticator app, then enter the 6-digit code it shows.",
+                "secret"     : secret,
+                "otpAuthUri" : "otpauth://totp/cbLogin%20harness:#urlEncodedFormat( username )#?secret=#secret#&issuer=cbLogin%20harness",
+                "numeric"    : true,
+                "canResend"  : false,
+                "sent"       : false
+            };
+        }
+
+        if ( arguments.methodId == "sms" ) {
+            var digits = reReplace( arguments.destination, "[^0-9]", "", "all" );
+            if ( !reFind( "^\+?[0-9 ]+$", trim( arguments.destination ) ) || len( digits ) < 7 || len( digits ) > 15 ) {
+                throw( type = "MockTwoFactorProvider.InvalidDestination", message = "Enter a phone number with its country code, such as +1 555 010 0199." );
+            }
+            variables.startedEnrolments[ username ] = "sms";
+            return {
+                "kind"        : "code",
+                "methodId"    : "sms",
+                "title"       : "Enter the code we texted you",
+                "prompt"      : "Enter the 6-digit code we texted you.",
+                "destination" : "•••• " & right( digits, 2 ),
+                "numeric"     : true,
+                "canResend"   : true,
+                "sent"        : true
+            };
+        }
+
+        throw( type = "MockTwoFactorProvider.UnknownMethod", message = "No set-up method #arguments.methodId#." );
+    }
+
+    /**
+     * confirmEnrolment
+     *
+     * Accepts `validCode` for the method last started for this user, enrols
+     * the user and returns `recoveryCodes`. Anything else is not confirmed and
+     * changes nothing.
+     *
+     * @user     The user setting up two-factor login.
+     * @methodId The method being set up.
+     * @code     The submitted code.
+     */
+    struct function confirmEnrolment( required any user, required string methodId, required string code ) {
+        if ( variables.failingSteps ) {
+            throw( type = "MockTwoFactorProvider.Failing", message = "The mock provider was told to fail." );
+        }
+
+        var username = arguments.user.getUsername();
+        var started  = variables.startedEnrolments.keyExists( username ) && variables.startedEnrolments[ username ] == arguments.methodId;
+
+        if ( !started || compare( arguments.code, variables.validCode ) != 0 ) {
+            return { "confirmed" : false, "message" : "That code did not match. Check the code and try again.", "recoveryCodes" : [] };
+        }
+
+        variables.startedEnrolments.delete( username );
+        enrol( username );
+        return { "confirmed" : true, "message" : "", "recoveryCodes" : duplicate( variables.recoveryCodes ) };
     }
 
 }

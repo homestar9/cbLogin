@@ -21,6 +21,15 @@ component {
         newRoute( "/two-factor/send/" ).to( "twoFactor.send" );
         newRoute( "/two-factor/finish/:anything" ).to( "errors.onMissingPage" );
         newRoute( "/two-factor/finish/" ).to( "twoFactor.finish" );
+        // the built-in set-up page of required set-up at login (before /two-factor/:anything)
+        newRoute( "/two-factor/setup/start/:anything" ).to( "errors.onMissingPage" );
+        newRoute( "/two-factor/setup/start/" ).to( "twoFactorSetup.start" );
+        newRoute( "/two-factor/setup/confirm/:anything" ).to( "errors.onMissingPage" );
+        newRoute( "/two-factor/setup/confirm/" ).to( "twoFactorSetup.confirm" );
+        newRoute( "/two-factor/setup/resend/:anything" ).to( "errors.onMissingPage" );
+        newRoute( "/two-factor/setup/resend/" ).to( "twoFactorSetup.resend" );
+        newRoute( "/two-factor/setup/:anything" ).to( "errors.onMissingPage" );
+        newRoute( "/two-factor/setup/" ).to( "twoFactorSetup.index" );
         newRoute( "/two-factor/:anything" ).to( "errors.onMissingPage" );
         newRoute( "/two-factor/" ).to( "twoFactor.index" );
 
