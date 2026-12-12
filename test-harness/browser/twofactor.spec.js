@@ -158,3 +158,78 @@ test.describe( "required two-factor set-up at login", () => {
 		await expect( page.locator( '[data-testid="enrol-page"]' ) ).toHaveCount( 0 );
 	} );
 } );
+
+// The module's built-in set-up page (/login/two-factor/setup/). /main/browserEnrolUser?builtin=1
+// switches the harness from its own page to the built-in one; ?clear=1 switches back.
+// The mock offers an authenticator app first and accepts "123456" as the set-up code.
+test.describe( "built-in two-factor set-up page", () => {
+	const ENROL_USER = { username: "enrol@domain.com", password: "enrolPassword" };
+
+	test.beforeEach( async ( { request } ) => {
+		await request.get( "/main/browserEnrolUser?builtin=1" );
+	} );
+
+	test.afterAll( async ( { request } ) => {
+		await request.get( "/main/browserEnrolUser?clear=1" );
+	} );
+
+	/**
+	 * Takes the must-enrol user through the password and the proof code to the set-up page.
+	 *
+	 * @param {import("@playwright/test").Page} page The page under test.
+	 */
+	async function reachBuiltInPage( page ) {
+		await page.goto( "/login/" );
+		await page.locator( "#username" ).fill( ENROL_USER.username );
+		await page.locator( "#password" ).fill( ENROL_USER.password );
+		await page.locator( "#login-form button[type=submit]" ).click();
+		await page.waitForURL( "**/login/two-factor/" );
+		await page.locator( "#twoFactorCode" ).fill( VALID_CODE );
+		await page.keyboard.press( "Enter" );
+		await page.waitForURL( "**/login/two-factor/setup/" );
+	}
+
+	test( "pick, scan the QR code drawn in the page, confirm, save the recovery codes, continue: logged in", async ( { page } ) => {
+		await reachBuiltInPage( page );
+
+		await expect( page.locator( '[data-testid="setup-page"]' ) ).toHaveAttribute( "data-setup-screen", "pick" );
+		await expect( page.locator( '[data-testid="setup-expiry"]' ) ).toContainText( "expires" );
+		await page.locator( '[data-testid="setup-pick"]' ).click();
+
+		// The QR code is an SVG drawn by the module's own script; the key sits under it.
+		await expect( page.locator( '[data-testid="setup-qr"] svg path' ) ).toHaveCount( 1 );
+		await expect( page.locator( '[data-testid="setup-secret"]' ) ).toHaveText( "JBSWY3DPEHPK3PXP" );
+
+		// A wrong code keeps the same QR code.
+		const qr = await page.locator( '[data-testid="setup-qr"]' ).getAttribute( "data-login-qr" );
+		await page.locator( "#setupCode" ).fill( "000000" );
+		await page.keyboard.press( "Enter" );
+		await expect( page.locator( ".login-messages" ) ).toContainText( "did not match" );
+		await expect( page.locator( '[data-testid="setup-qr"]' ) ).toHaveAttribute( "data-login-qr", qr );
+
+		await page.locator( "#setupCode" ).fill( VALID_CODE );
+		await page.keyboard.press( "Enter" );
+
+		await expect( page.locator( '[data-testid="setup-recovery-codes"] li' ) ).toHaveCount( 4 );
+		await expect( page.locator( '[data-testid="setup-download"]' ) ).toBeVisible();
+
+		// Continue needs the "I have saved these codes" box.
+		await page.locator( '[data-testid="setup-continue"]' ).click();
+		await expect( page.locator( '[data-testid="setup-recovery-codes"]' ) ).toBeVisible();
+
+		await page.locator( '[data-testid="setup-saved"]' ).check();
+		await page.locator( '[data-testid="setup-continue"]' ).click();
+		await expect( page.locator( '[data-testid="user-already"]' ) ).toContainText( ENROL_USER.username );
+	} );
+
+	test( "Use a different account ends the pending login", async ( { page } ) => {
+		await reachBuiltInPage( page );
+
+		await page.locator( '[data-testid="setup-logout"]' ).click();
+		await expect( page.locator( '[data-testid="login-form"]' ) ).toBeVisible();
+
+		await page.goto( "/login/two-factor/setup/" );
+		await expect( page.locator( '[data-testid="login-form"]' ) ).toBeVisible();
+		await expect( page.locator( '[data-testid="setup-page"]' ) ).toHaveCount( 0 );
+	} );
+} );

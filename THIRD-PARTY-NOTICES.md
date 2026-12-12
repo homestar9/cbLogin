@@ -17,6 +17,13 @@ Bundled into `includes/assets/vendor-*.js`.
 License: MIT. Copyright (c) Georgii Perepecho.
 <https://github.com/horprogs/Just-validate>
 
+### qrcode-generator 2.0.4
+
+Bundled into `includes/assets/qrcode-*.js`. Draws the QR code on the built-in
+two-factor set-up page.
+License: MIT. Copyright (c) 2009 Kazuhiko Arase.
+<https://github.com/kazuhikoarase/qrcode-generator>
+
 ### zxcvbn 4.4.2
 
 Bundled into `includes/assets/zxcvbn-*.js`.

@@ -299,7 +299,8 @@ code. It is off by default.
 | `twoFactor.header` | `Two-Step Verification` | Heading on the code page. |
 | `twoFactor.title` | `Verify` | Page title of the code page. |
 | `twoFactor.pendingSeconds` | `300` | How long a correct password stays valid while the user finds their code. |
-| `twoFactor.enrolment.event` | Empty | Your set-up page, as an event or a URL. Empty turns required set-up at login off. See "Required set-up at login". |
+| `twoFactor.enrolment.enabled` | `false` | `true` turns required set-up at login on, with the module's own set-up page. See "Required set-up at login". |
+| `twoFactor.enrolment.event` | Empty | Your own set-up page, as an event or a URL. When set, required set-up is on (whatever `enabled` says) and this page is used instead of the module's. |
 | `twoFactor.enrolment.pendingSeconds` | `600` | How long the set-up page stays usable. The window is fixed and never extended. |
 
 ### Who does what
@@ -310,7 +311,9 @@ code. It is off by default.
 - **Your provider** creates, sends, stores, and checks the codes.
 - **Your application** stores each user's 2FA settings and provides the screens
   where a user turns 2FA on (scanning a QR code, confirming a phone number).
-  Those screens are part of your account pages, not the login module.
+  Those screens are part of your account pages, not the login module. The one
+  exception is set-up during a login: the module can draw that page for you
+  (see "Required set-up at login").
 
 The module ships no production provider. These ForgeBox modules can do the heavy
 lifting inside yours: `totp` for authenticator app codes and recovery codes,
@@ -467,26 +470,26 @@ The steps are:
    for them, for example a code emailed to the account's own address. The code
    page asks for it like any other code. This stops someone who only stole
    the password from setting up their own authenticator app.
-2. After the right code, the module sends the user to your set-up page
-   (`twoFactor.enrolment.event`).
-3. Your page sets up a method in your own way, then shows a **Continue** button
-   that posts to `/login/two-factor/finish/`.
+2. After the right code, the module sends the user to the set-up page.
+3. The user picks a method, scans a QR code or enters a code that was sent,
+   saves their recovery codes, and presses **Continue**.
 4. The module asks your provider again. When set-up is done, the login ends and
    the user goes to the page they first asked for.
 
-Turn it on by naming your set-up page and adding `ITwoFactorEnrolment` to your
-provider:
+Turn it on with `enabled` and add two interfaces to your provider:
+`ITwoFactorEnrolment` (who must set up) and `ITwoFactorEnrolmentSteps` (the
+data the set-up page shows):
 
 ```cfc
 "twoFactor": {
     "provider": "TwoFactorProvider@myapp",
-    "enrolment": { "event": "security.setup" }
+    "enrolment": { "enabled": true }
 }
 ```
 
 ```cfc
 component
-    implements="cblogin.interfaces.ITwoFactorProvider,cblogin.interfaces.ITwoFactorEnrolment"
+    implements="cblogin.interfaces.ITwoFactorProvider,cblogin.interfaces.ITwoFactorEnrolment,cblogin.interfaces.ITwoFactorEnrolmentSteps"
     singleton
 {
     /**
@@ -502,6 +505,8 @@ component
 
     // ... getMethods(), sendCode() and verifyCode() as above. For a user who must
     // set up 2FA, getMethods() returns the proof method.
+    // ... getEnrolmentMethods(), startEnrolment() and confirmEnrolment(): see
+    // "Let the module draw the set-up page" below.
 }
 ```
 
@@ -526,7 +531,130 @@ Your provider must:
 Copy `ITwoFactorEnrolmentComplianceTest` from the module's test harness into
 your own test suite.
 
-#### Build the set-up page
+How it behaves:
+
+- **Nothing is announced until the login ends.** An accepted proof code writes
+  one audit row ("Two-factor code accepted (email-proof), set-up required"),
+  recorded as a success so it does not count against the visitor's IP. A
+  finished set-up announces a successful login: "Login Successful (two-factor
+  set up)". A finish before set-up is done writes a failed audit row, which
+  counts toward the IP throttle like any other failure, and is not announced.
+- **Wrong set-up codes are not login attempts.** Your provider's lockout covers
+  them.
+- **The set-up page has a fixed time limit**
+  (`twoFactor.enrolment.pendingSeconds`). Every screen says when it runs out.
+  After it, the user starts again at the password form.
+- **A provider that fails refuses the login**, the same as for codes.
+- **Passkey sign-in and remember-me skip this step.** A passkey sign-in is
+  already two factors, and a remember-me cookie logs the user straight in.
+  Keep a check in your own application as a backstop for them, and for
+  sessions that started before the requirement was added.
+
+#### Let the module draw the set-up page
+
+With `enabled` on and `event` empty, the module shows its own set-up page at
+`/login/two-factor/setup/`, in the login layout and your theme. Your provider
+returns plain data for it, never HTML, through
+`cblogin.interfaces.ITwoFactorEnrolmentSteps`. Declaring `implements` is
+optional: the module only calls the methods.
+
+```cfc
+/**
+ * The methods this user can set up. `destination` is "" (nothing to ask),
+ * "phone" (ask for a phone number first) or "email" (the account's address).
+ * `recommended` methods are listed first; the rest sit under
+ * "Use a different method".
+ */
+array function getEnrolmentMethods( required any user, required struct context ) {
+    return [
+        { "id": "totp", "label": "Authenticator app", "description": "Use an app such as 1Password.", "destination": "", "recommended": true },
+        { "id": "sms", "label": "Text message", "description": "We text a code to your phone.", "destination": "phone", "recommended": false }
+    ];
+}
+
+/**
+ * Start setting up one method and return the step to show. Throw a type ending
+ * in ".InvalidDestination" (its message is shown) for a phone number you refuse.
+ */
+struct function startEnrolment( required any user, required string methodId, string destination = "" ) {
+    if ( arguments.methodId == "totp" ) {
+        var secret = totp.generateSecret();
+        // Keep the secret UNCONFIRMED until confirmEnrolment() accepts a code.
+        return {
+            "kind": "scan",
+            "methodId": "totp",
+            "secret": secret,
+            "otpAuthUri": "otpauth://totp/MySite:#arguments.user.getUsername()#?secret=#secret#&issuer=MySite"
+        };
+    }
+    // "sms": check the number, send a code, and return
+    // { kind: "code", methodId: "sms", destination: "•••• 42", canResend: true, sent: true }
+}
+
+/**
+ * Check the code for the method being set up. On success, turn the method on
+ * and return any recovery codes to show once.
+ */
+struct function confirmEnrolment( required any user, required string methodId, required string code ) {
+    return { "confirmed": false, "message": "", "recoveryCodes": [] };
+}
+```
+
+A step has these keys:
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `kind` | Required | `scan` (show a QR code and the manual key) or `code` (a code was sent). |
+| `methodId` | The method asked for | Must match the method asked for. |
+| `title`, `prompt` | A generic line | The heading and the instruction above the code box. |
+| `secret` | Empty | The manual key. Required for `scan`. |
+| `otpAuthUri` | Empty | The `otpauth://` URI the QR code holds. Required for `scan`. |
+| `destination` | Empty | Where the code went, **masked** ("•••• 42"). |
+| `numeric` | `true` | Digits-only code: a number pad, and spaces are removed. |
+| `canResend` | `false` | Show "Send a new code". It calls `startEnrolment()` again with the number the user typed. |
+| `sent` | `false` | A code was just sent. |
+
+How the page behaves:
+
+- **The QR code is drawn in the browser** by a script the module serves
+  itself. No outside service sees the secret, and a strict
+  Content-Security-Policy (`default-src 'self'`) keeps working.
+- **A wrong code shows the same QR code.** The module keeps the current step in
+  the session, under the pending login's `enrolmentId`, until the code is
+  confirmed, the user picks another method, logs out, or the sign-in expires.
+  The typed phone number is kept there too, for "Send a new code"; only the
+  masked one is shown.
+- **Recovery codes are shown once**, straight from `confirmEnrolment()`, with
+  Copy and Download buttons. They are never stored by the module. The user
+  must tick "I have saved these codes" before Continue. With no recovery codes,
+  the login ends as soon as the code is confirmed.
+- **Every screen offers "Use a different account"**, a logout form that also
+  ends the pending login.
+- **A provider without the step methods keeps set-up off.** With `enabled` on
+  and no `event`, the module checks for the three methods when the app starts
+  and logs an error if any is missing. Required set-up then stays off, so
+  held users are not locked out by a page that cannot work. (Set `event`, or
+  add the methods.)
+- **The page answers 404** when it is not the set-up page in use.
+- **Change the look** by remapping `views.twoFactorSetupIndex` or shadowing
+  `views/modules/cblogin/twofactorsetup/index.cfm` (see "View overrides").
+
+Copy `ITwoFactorEnrolmentStepsComplianceTest` from the module's test harness
+into your own test suite. It checks the shapes above, the `.InvalidDestination`
+error, and that a method is only on once its code is confirmed.
+
+#### Your own set-up page (optional)
+
+Set `twoFactor.enrolment.event` to use your own page instead. It wins over the
+module's page whenever it is set (this is how 4.2 worked), and your provider
+then needs only `ITwoFactorEnrolment`:
+
+```cfc
+"twoFactor": {
+    "provider": "TwoFactorProvider@myapp",
+    "enrolment": { "event": "security.setup" }
+}
+```
 
 Your set-up page runs before anyone is logged in, so it differs from your
 account screens:
@@ -571,23 +699,6 @@ function index( event, rc, prc ) {
     event.setView( "security/setup" );
 }
 ```
-
-How it behaves:
-
-- **Nothing is announced until the login ends.** An accepted proof code writes
-  one audit row ("Two-factor code accepted (email-proof), set-up required"),
-  recorded as a success so it does not count against the visitor's IP. A
-  finished set-up announces a successful login: "Login Successful (two-factor
-  set up)". A finish before set-up is done writes a failed audit row, which
-  counts toward the IP throttle like any other failure, and is not announced.
-- **The set-up page has a fixed time limit**
-  (`twoFactor.enrolment.pendingSeconds`). After it, the user starts again at
-  the password form.
-- **A provider that fails refuses the login**, the same as for codes.
-- **Passkey sign-in and remember-me skip this step.** A passkey sign-in is
-  already two factors, and a remember-me cookie logs the user straight in.
-  Keep a check in your own application as a backstop for them, and for
-  sessions that started before the requirement was added.
 
 ## Passkeys
 
@@ -1284,6 +1395,7 @@ Available keys and defaults:
 | `views.resetForm` | `reset/_form` |
 | `views.updateIndex` | `update/index` |
 | `views.twoFactorIndex` | `twofactor/index` |
+| `views.twoFactorSetupIndex` | `twofactorsetup/index` |
 | `views.mainPasskey` | `main/_passkey` |
 | `views.mainSso` | `main/_sso` |
 | `views.errorsOnBlockedRequest` | `errors/onBlockedRequest` |

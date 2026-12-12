@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A built-in two-factor set-up page (LOGIN-11).** Set
+  `twoFactor.enrolment.enabled = true` and the module draws the set-up page of
+  required set-up at login itself, at `/login/two-factor/setup/`, in the login
+  layout and your theme: a method picker (recommended first), a phone number
+  step, a QR code with the manual key, code entry with Resend, and the recovery
+  codes with Copy, Download and an "I have saved these codes" check before
+  Continue. Every screen says when the sign-in expires and offers "Use a
+  different account". Your provider returns plain data through the new
+  optional `cblogin.interfaces.ITwoFactorEnrolmentSteps`
+  (`getEnrolmentMethods()`, `startEnrolment()`, `confirmEnrolment()`). The QR
+  code is drawn in the browser by a bundled script (qrcode-generator, MIT), so
+  no outside service sees the secret. New routes
+  `/login/two-factor/setup/` (GET) and `/setup/start/`, `/setup/confirm/`,
+  `/setup/resend/` (POST only), a new view key `views.twoFactorSetupIndex`, a
+  new `ITwoFactorEnrolmentStepsComplianceTest`, and `MockTwoFactorProvider`
+  support. See "Let the module draw the set-up page" in
+  `docs/configuration.md`.
+
+### Changed
+
+- Required set-up at login is on when `twoFactor.enrolment.enabled` is true OR
+  `twoFactor.enrolment.event` is set. A set `event` still wins and still sends
+  users to your own page, so 4.2 hosts need no change. With `enabled` on, no
+  `event`, and a provider without the step methods, set-up stays off and an
+  error is logged when the app starts.
+- Logging out, finishing, expiring or starting a new login also forgets the
+  set-up step the built-in page was showing.
+
 ## [4.2.0] - 2026-12-11
 
 ### Added

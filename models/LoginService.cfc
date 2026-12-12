@@ -29,6 +29,11 @@ component
     // so no caller can move a login to another user, stage or expiry by accident.
     variables.PENDING_TWO_FACTOR_EDITABLE = "methodId,sendFailed,target,rememberMe";
 
+    // Session key of the step the built-in set-up page shows (see startTwoFactorEnrolmentStep()),
+    // and the provider methods that page needs (cblogin.interfaces.ITwoFactorEnrolmentSteps).
+    variables.ENROLMENT_STEP_KEY     = "login__twoFactorSetupStep";
+    variables.ENROLMENT_STEP_METHODS = "getEnrolmentMethods,startEnrolment,confirmEnrolment";
+
     // Session key of the open passkey challenges, and how many may be open at once
     // (see rememberPasskeyChallenge()).
     variables.PASSKEY_CHALLENGES_KEY  = "login__passkeyChallenges";
@@ -339,10 +344,13 @@ component
     /**
      * clearPendingTwoFactor
      *
-     * Removes the pending login, if any.
+     * Removes the pending login, if any, and the set-up step held for it.
      */
     void function clearPendingTwoFactor() {
         getPendingStorage().delete( variables.PENDING_TWO_FACTOR_KEY );
+        // The built-in set-up page's step belongs to the pending login and ends with it
+        // (finish, logout, expiry, a new password).
+        getPendingStorage().delete( variables.ENROLMENT_STEP_KEY );
     }
 
 
@@ -467,7 +475,8 @@ component
             pending.sendFailed = !sendTwoFactorCode( arguments.user, methods[ 1 ].id );
         }
 
-        // A new first step replaces any older pending login.
+        // A new first step replaces any older pending login, and its set-up step.
+        getPendingStorage().delete( variables.ENROLMENT_STEP_KEY );
         getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
 
         return true;
@@ -496,12 +505,108 @@ component
      * hasTwoFactorEnrolment
      *
      * Returns true when required set-up at login is switched on: a two-factor
-     * provider is set and `twoFactor.enrolment.event` names the host's set-up
-     * page. The setting is the switch, so a provider that lacks
-     * `requiresEnrolment()` is an error, never silently skipped.
+     * provider is set, and either `twoFactor.enrolment.event` names the host's
+     * set-up page or `twoFactor.enrolment.enabled` turns on the built-in one
+     * (see getTwoFactorEnrolmentPage()). The setting is the switch, so a
+     * provider that lacks `requiresEnrolment()` is an error, never silently
+     * skipped.
      */
     boolean function hasTwoFactorEnrolment() {
-        return hasTwoFactorProvider() && len( trim( settings.twoFactor.enrolment.event ) ) > 0;
+        return len( getTwoFactorEnrolmentPage() ) > 0;
+    }
+
+
+    /**
+     * getTwoFactorEnrolmentPage
+     *
+     * Names the set-up page required set-up at login uses: "event" (the host's
+     * own page, `twoFactor.enrolment.event`), "builtin" (the module's page at
+     * /login/two-factor/setup/) or "" (required set-up is off).
+     *
+     * `event` wins when set, so a 4.2 host keeps its page. The built-in page
+     * needs the provider's `ITwoFactorEnrolmentSteps` methods. Without them
+     * set-up stays OFF and an error is logged once: unlike `requiresEnrolment()`,
+     * a missing step method cannot weaken a login, it can only make the page
+     * unusable, and a page nobody can finish would lock every held user out.
+     */
+    string function getTwoFactorEnrolmentPage() {
+
+        if ( !hasTwoFactorProvider() ) {
+            return "";
+        }
+
+        if ( len( trim( settings.twoFactor.enrolment.event ) ) ) {
+            return "event";
+        }
+
+        var enabled = settings.twoFactor.enrolment.keyExists( "enabled" ) &&
+            isBoolean( settings.twoFactor.enrolment.enabled ) &&
+            settings.twoFactor.enrolment.enabled;
+
+        if ( !enabled ) {
+            return "";
+        }
+
+        return hasTwoFactorEnrolmentSteps() ? "builtin" : "";
+
+    }
+
+
+    /**
+     * auditTwoFactorEnrolment
+     *
+     * Checks the required set-up settings once at boot (ModuleConfig's
+     * `afterAspectsLoad`), so a provider without the step methods shows up in
+     * the log before anyone logs in. Never throws. Returns what
+     * getTwoFactorEnrolmentPage() answered.
+     */
+    string function auditTwoFactorEnrolment() {
+        try {
+            return getTwoFactorEnrolmentPage();
+        } catch ( any e ) {
+            logger.error( "login: could not check the two-factor set-up settings at boot. Cause: #e.type# - #e.message#" );
+            return "";
+        }
+    }
+
+
+    /**
+     * hasTwoFactorEnrolmentSteps
+     *
+     * True when the provider has every `ITwoFactorEnrolmentSteps` method the
+     * built-in set-up page calls. Logs an error once per provider when it does
+     * not. A provider that cannot be built answers true, so the login fails
+     * closed at the provider's next call instead of skipping set-up.
+     */
+    private boolean function hasTwoFactorEnrolmentSteps() {
+
+        var provider = "";
+
+        try {
+            provider = getTwoFactorProvider();
+        } catch ( any e ) {
+            return true;
+        }
+
+        var missing = [];
+
+        for ( var name in listToArray( variables.ENROLMENT_STEP_METHODS ) ) {
+            if ( !structKeyExists( provider, name ) ) {
+                missing.append( name );
+            }
+        }
+
+        if ( missing.len() ) {
+            warnOnce(
+                "enrolmentSteps:#settings.twoFactor.provider#",
+                "login: twoFactor.enrolment.enabled is true, but the two-factor provider '#settings.twoFactor.provider#' has no #arrayToList( missing, ', ' )# (cblogin.interfaces.ITwoFactorEnrolmentSteps). Required set-up at login is OFF until it does, or until twoFactor.enrolment.event names your own set-up page.",
+                "error"
+            );
+            return false;
+        }
+
+        return true;
+
     }
 
 
@@ -540,21 +645,8 @@ component
             );
         }
 
-        // Only true or false. CFML also calls "yes", "no" and numbers boolean; from
-        // a provider those are a bug, and guessing could switch set-up off.
-        // A real boolean is accepted by type too: on Adobe a comparison or `!x`
-        // gives a java.lang.Boolean whose string form is "YES" or "NO".
-        // compareNoCase(), not listFindNoCase(): BoxLang's list search matches
-        // "yes" against "true" as booleans.
-        if (
-            isNull( required ) ||
-            !isBoolean( required ) ||
-            !(
-                compareNoCase( toString( required ), "true" ) == 0 ||
-                compareNoCase( toString( required ), "false" ) == 0 ||
-                isInstanceOf( required, "java.lang.Boolean" )
-            )
-        ) {
+        // Only true or false: guessing at "yes" or 1 could switch set-up off.
+        if ( isNull( required ) || !isStrictBoolean( required ) ) {
             logger.error( "login: the two-factor provider '#settings.twoFactor.provider#' did not return true or false from requiresEnrolment(); the login was refused." );
             throw(
                 type    = "twoFactorUnavailable",
@@ -745,6 +837,418 @@ component
             "verifiedMethodId" : arguments.verifiedMethodId,
             "expiresAt"        : epochSeconds() + settings.twoFactor.enrolment.pendingSeconds
         };
+    }
+
+
+    /**
+     * isStrictBoolean
+     *
+     * True only for a real true or false. CFML also calls "yes", "no" and
+     * numbers boolean; from a provider those are a bug. A real boolean is
+     * accepted by type too: on Adobe a comparison or `!x` gives a
+     * java.lang.Boolean whose string form is "YES" or "NO". compareNoCase(),
+     * not listFindNoCase(): BoxLang's list search matches "yes" against "true".
+     *
+     * @value The value a provider returned.
+     */
+    private boolean function isStrictBoolean( required any value ) {
+        return isSimpleValue( arguments.value ) && isBoolean( arguments.value ) && (
+            compareNoCase( toString( arguments.value ), "true" ) == 0 ||
+            compareNoCase( toString( arguments.value ), "false" ) == 0 ||
+            isInstanceOf( arguments.value, "java.lang.Boolean" )
+        );
+    }
+
+
+    /**
+     * secondsUntil
+     *
+     * Seconds left until an expiry in epoch seconds (never below 0). The set-up
+     * page uses it to say when the sign-in expires.
+     *
+     * @expiresAt Seconds since 1970, as getPendingEnrolment() returns it.
+     */
+    numeric function secondsUntil( required numeric expiresAt ) {
+        return max( 0, arguments.expiresAt - epochSeconds() );
+    }
+
+
+    /**
+     * getTwoFactorEnrolmentMethods
+     *
+     * Asks the provider which methods this user can set up on the built-in
+     * set-up page, in a fixed shape: `{ id, label, description, destination,
+     * recommended }`, recommended first. `destination` is "", "phone" or
+     * "email".
+     *
+     * FAILS CLOSED: a provider that throws or returns a malformed list throws
+     * `twoFactorUnavailable`.
+     *
+     * @user    The user setting up two-factor login.
+     * @context How the user got this far, for example `{ via: "password" }`.
+     */
+    array function getTwoFactorEnrolmentMethods( required any user, required struct context ) {
+
+        var methods = "";
+
+        try {
+            methods = getTwoFactorProvider().getEnrolmentMethods( arguments.user, arguments.context );
+        } catch ( any e ) {
+            logger.error(
+                "login: the two-factor provider '#settings.twoFactor.provider#' failed in getEnrolmentMethods(). Cause: #e.type# - #e.message#",
+                e
+            );
+            throwTwoFactorUnavailable();
+        }
+
+        if ( isNull( methods ) || !isArray( methods ) ) {
+            logger.error( "login: the two-factor provider '#settings.twoFactor.provider#' did not return an array from getEnrolmentMethods()." );
+            throwTwoFactorUnavailable();
+        }
+
+        var recommended = [];
+        var others      = [];
+
+        for ( var method in methods ) {
+
+            if (
+                isNull( method ) ||
+                !isStruct( method ) ||
+                !method.keyExists( "id" ) ||
+                !isSimpleValue( method.id ) ||
+                !reFind( "^[A-Za-z0-9_-]{1,50}$", method.id )
+            ) {
+                logger.error( "login: the two-factor provider '#settings.twoFactor.provider#' returned a set-up method without a valid id." );
+                throwTwoFactorUnavailable();
+            }
+
+            var destination = ( method.keyExists( "destination" ) && isSimpleValue( method.destination ) ) ? lCase( trim( method.destination ) ) : "";
+
+            var clean = {
+                "id"          : toString( method.id ),
+                "label"       : simpleText( method, "label", toString( method.id ) ),
+                "description" : simpleText( method, "description", "" ),
+                "destination" : listFind( "phone,email", destination ) ? destination : "",
+                "recommended" : ( method.keyExists( "recommended" ) && isBoolean( method.recommended ) && method.recommended ) ? true : false
+            };
+
+            if ( clean.recommended ) {
+                recommended.append( clean );
+            } else {
+                others.append( clean );
+            }
+
+        }
+
+        recommended.append( others, true );
+        return recommended;
+
+    }
+
+
+    /**
+     * startTwoFactorEnrolmentStep
+     *
+     * Starts setting up one method on the built-in set-up page and holds the
+     * step in the session under the pending login's `enrolmentId`, so a
+     * wrong code shows the same QR code again. Starting another method
+     * replaces it. Returns the step (see normaliseEnrolmentStep()).
+     *
+     * Throws `twoFactorInvalidDestination` (its message is the provider's, safe
+     * to show) when the provider refused the phone number, and
+     * `twoFactorUnavailable` when the provider failed.
+     *
+     * @enrolment   The struct getPendingEnrolment() returned.
+     * @methodId    A method id from getTwoFactorEnrolmentMethods().
+     * @destination The phone number the user typed, or "".
+     */
+    struct function startTwoFactorEnrolmentStep( required struct enrolment, required string methodId, string destination = "" ) {
+
+        var step = "";
+
+        try {
+            step = getTwoFactorProvider().startEnrolment( arguments.enrolment.user, arguments.methodId, arguments.destination );
+        } catch ( any e ) {
+            // The interface's one user-facing error. Matched by name because the type is the provider's.
+            if ( reFindNoCase( "(^|\.)InvalidDestination$", e.type ) ) {
+                throw(
+                    type    = "twoFactorInvalidDestination",
+                    message = len( trim( e.message ) ) ? left( trim( e.message ), 300 ) : "That destination cannot be used."
+                );
+            }
+            logger.error(
+                "login: the two-factor provider '#settings.twoFactor.provider#' failed in startEnrolment(). Cause: #e.type# - #e.message#",
+                e
+            );
+            throwTwoFactorUnavailable();
+        }
+
+        var clean = normaliseEnrolmentStep( isNull( step ) ? "" : step, arguments.methodId );
+
+        // Simple values only, so any session storage backend keeps it. The typed
+        // destination is kept for Resend; only the masked one is ever shown.
+        getPendingStorage().set( variables.ENROLMENT_STEP_KEY, {
+            "enrolmentId"      : arguments.enrolment.enrolmentId,
+            "destinationInput" : arguments.destination,
+            "step"             : clean
+        } );
+
+        return clean;
+
+    }
+
+
+    /**
+     * resendTwoFactorEnrolmentStep
+     *
+     * Asks the provider to start the held step's method again (a new code),
+     * with the destination the user typed. Returns the new step. Throws
+     * `twoFactorEnrolmentIncomplete` when no step that allows a resend is held
+     * for this enrolment, and otherwise what startTwoFactorEnrolmentStep() throws.
+     *
+     * @enrolment The struct getPendingEnrolment() returned.
+     */
+    struct function resendTwoFactorEnrolmentStep( required struct enrolment ) {
+
+        var held = getHeldEnrolmentStep( arguments.enrolment.enrolmentId );
+
+        if ( held.isEmpty() || !held.step.canResend ) {
+            throw( type = "twoFactorEnrolmentIncomplete", message = "There is no code to send again." );
+        }
+
+        return startTwoFactorEnrolmentStep( arguments.enrolment, held.step.methodId, held.destinationInput );
+
+    }
+
+
+    /**
+     * getTwoFactorEnrolmentStep
+     *
+     * The step the built-in set-up page is showing for this enrolment, or `{}`
+     * when there is none or it belongs to another pending login.
+     *
+     * @enrolmentId The pending login's enrolmentId.
+     */
+    struct function getTwoFactorEnrolmentStep( required string enrolmentId ) {
+        var held = getHeldEnrolmentStep( arguments.enrolmentId );
+        return held.isEmpty() ? {} : held.step;
+    }
+
+
+    /**
+     * clearTwoFactorEnrolmentStep
+     *
+     * Forgets the held set-up step, so the page shows the method picker again.
+     */
+    void function clearTwoFactorEnrolmentStep() {
+        getPendingStorage().delete( variables.ENROLMENT_STEP_KEY );
+    }
+
+
+    /**
+     * confirmTwoFactorEnrolmentStep
+     *
+     * Asks the provider to check the code for the held step. Returns
+     * `{ confirmed, message, recoveryCodes }`. A confirmed step is forgotten;
+     * the recovery codes are returned once and never stored. A wrong code
+     * keeps the step, so the page shows the same QR code again.
+     *
+     * Throws `twoFactorEnrolmentIncomplete` when no step is held for this
+     * enrolment, and `twoFactorUnavailable` when the provider fails or answers
+     * in the wrong shape.
+     *
+     * @enrolment The struct getPendingEnrolment() returned.
+     * @code      The submitted code, trimmed, at most 64 characters.
+     */
+    struct function confirmTwoFactorEnrolmentStep( required struct enrolment, required string code ) {
+
+        var held = getHeldEnrolmentStep( arguments.enrolment.enrolmentId );
+
+        if ( held.isEmpty() ) {
+            throw( type = "twoFactorEnrolmentIncomplete", message = "There is no set-up step to confirm." );
+        }
+
+        var result = "";
+
+        try {
+            result = getTwoFactorProvider().confirmEnrolment( arguments.enrolment.user, held.step.methodId, arguments.code );
+        } catch ( any e ) {
+            logger.error(
+                "login: the two-factor provider '#settings.twoFactor.provider#' failed in confirmEnrolment(). Cause: #e.type# - #e.message#",
+                e
+            );
+            throwTwoFactorUnavailable();
+        }
+
+        if (
+            isNull( result ) ||
+            !isStruct( result ) ||
+            !result.keyExists( "confirmed" ) ||
+            isNull( result.confirmed ) ||
+            !isStrictBoolean( result.confirmed )
+        ) {
+            logger.error( "login: the two-factor provider '#settings.twoFactor.provider#' did not return { confirmed: true or false } from confirmEnrolment()." );
+            throwTwoFactorUnavailable();
+        }
+
+        var codes = [];
+
+        if ( result.keyExists( "recoveryCodes" ) && !isNull( result.recoveryCodes ) ) {
+            if ( isArray( result.recoveryCodes ) ) {
+                for ( var item in result.recoveryCodes ) {
+                    if ( !isNull( item ) && isSimpleValue( item ) && len( trim( item ) ) ) {
+                        codes.append( left( trim( toString( item ) ), 100 ) );
+                    }
+                }
+            } else {
+                logger.error( "login: the two-factor provider '#settings.twoFactor.provider#' returned recoveryCodes that are not an array from confirmEnrolment(); none were shown." );
+            }
+        }
+
+        var confirmed = result.confirmed ? true : false;
+
+        if ( confirmed ) {
+            clearTwoFactorEnrolmentStep();
+        }
+
+        return {
+            "confirmed"     : confirmed,
+            "message"       : left( simpleText( result, "message", "" ), 300 ),
+            "recoveryCodes" : confirmed ? codes : []
+        };
+
+    }
+
+
+    /**
+     * getHeldEnrolmentStep
+     *
+     * The held `{ enrolmentId, destinationInput, step }`, or `{}` when there is
+     * none or its enrolmentId does not match (compared case-sensitively).
+     *
+     * @enrolmentId The pending login's enrolmentId.
+     */
+    private struct function getHeldEnrolmentStep( required string enrolmentId ) {
+
+        var held = getPendingStorage().get( variables.ENROLMENT_STEP_KEY, {} );
+
+        if (
+            isNull( held ) ||
+            !isStruct( held ) ||
+            !held.keyExists( "enrolmentId" ) ||
+            !held.keyExists( "step" ) ||
+            !isStruct( held.step ) ||
+            !len( arguments.enrolmentId ) ||
+            compare( held.enrolmentId, arguments.enrolmentId ) != 0
+        ) {
+            return {};
+        }
+
+        if ( !held.keyExists( "destinationInput" ) ) {
+            held[ "destinationInput" ] = "";
+        }
+
+        return held;
+
+    }
+
+
+    /**
+     * normaliseEnrolmentStep
+     *
+     * Checks a provider's step and returns it in a fixed shape: `{ kind,
+     * methodId, title, prompt, secret, otpAuthUri, destination, numeric,
+     * canResend, sent }`. A step that cannot be shown safely throws
+     * `twoFactorUnavailable`: a "scan" step needs a secret and an
+     * `otpauth://` URI, and the step must belong to the method asked for.
+     *
+     * @step     What the provider's startEnrolment() returned.
+     * @methodId The method that was asked for.
+     */
+    private struct function normaliseEnrolmentStep( required any step, required string methodId ) {
+
+        if ( !isStruct( arguments.step ) ) {
+            logger.error( "login: the two-factor provider '#settings.twoFactor.provider#' did not return a struct from startEnrolment()." );
+            throwTwoFactorUnavailable();
+        }
+
+        var kind = ( arguments.step.keyExists( "kind" ) && isSimpleValue( arguments.step.kind ) ) ? lCase( trim( arguments.step.kind ) ) : "";
+
+        if ( !listFind( "scan,code", kind ) ) {
+            logger.error( "login: the two-factor provider '#settings.twoFactor.provider#' returned a step whose kind is not ""scan"" or ""code""." );
+            throwTwoFactorUnavailable();
+        }
+
+        if (
+            arguments.step.keyExists( "methodId" ) &&
+            ( !isSimpleValue( arguments.step.methodId ) || compare( arguments.step.methodId, arguments.methodId ) != 0 )
+        ) {
+            logger.error( "login: the two-factor provider '#settings.twoFactor.provider#' returned a step for another method." );
+            throwTwoFactorUnavailable();
+        }
+
+        var clean = {
+            "kind"        : kind,
+            "methodId"    : arguments.methodId,
+            "title"       : simpleText( arguments.step, "title", kind == "scan" ? "Scan the QR code" : "Enter the code we sent" ),
+            "prompt"      : simpleText( arguments.step, "prompt", kind == "scan" ? "Scan this QR code with your authenticator app, then enter the code it shows." : "Enter the code we sent you." ),
+            "secret"      : simpleText( arguments.step, "secret", "" ),
+            "otpAuthUri"  : simpleText( arguments.step, "otpAuthUri", "" ),
+            "destination" : simpleText( arguments.step, "destination", "" ),
+            "numeric"     : ( arguments.step.keyExists( "numeric" ) && isBoolean( arguments.step.numeric ) && !arguments.step.numeric ) ? false : true,
+            "canResend"   : ( arguments.step.keyExists( "canResend" ) && isBoolean( arguments.step.canResend ) && arguments.step.canResend ) ? true : false,
+            "sent"        : ( arguments.step.keyExists( "sent" ) && isBoolean( arguments.step.sent ) && arguments.step.sent ) ? true : false
+        };
+
+        // The URI becomes a QR code an authenticator app trusts, so only the one scheme.
+        if (
+            kind == "scan" &&
+            ( !len( clean.secret ) || !reFindNoCase( "^otpauth://[^\s]+$", clean.otpAuthUri ) )
+        ) {
+            logger.error( "login: the two-factor provider '#settings.twoFactor.provider#' returned a scan step without a secret and an otpauth:// URI." );
+            throwTwoFactorUnavailable();
+        }
+
+        if ( kind == "code" ) {
+            clean.otpAuthUri = "";
+        }
+
+        return clean;
+
+    }
+
+
+    /**
+     * simpleText
+     *
+     * A trimmed simple value from a provider struct, or the fallback when the
+     * key is missing, empty or not a simple value.
+     *
+     * @source   The provider's struct.
+     * @key      The key to read.
+     * @fallback What to use instead.
+     */
+    private string function simpleText( required struct source, required string key, required string fallback ) {
+        if (
+            !arguments.source.keyExists( arguments.key ) ||
+            isNull( arguments.source[ arguments.key ] ) ||
+            !isSimpleValue( arguments.source[ arguments.key ] ) ||
+            !len( trim( arguments.source[ arguments.key ] ) )
+        ) {
+            return arguments.fallback;
+        }
+        return trim( toString( arguments.source[ arguments.key ] ) );
+    }
+
+
+    /**
+     * throwTwoFactorUnavailable
+     *
+     * Throws `twoFactorUnavailable`, the provider-failed error. A bare type on
+     * purpose: `catch( twoFactorUnavailable e )` would not match a dotted one.
+     */
+    private void function throwTwoFactorUnavailable() {
+        throw( type = "twoFactorUnavailable", message = "The two-factor provider failed." );
     }
 
 
