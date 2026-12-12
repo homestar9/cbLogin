@@ -960,6 +960,130 @@ component extends="tests.resources.BaseIntegrationSpec" appMapping="root" {
 
             } );
 
+            /* Session fixation (LOGIN-14). Every login, and every pending login, gives the
+               session a new id. In-process specs cannot show it: BaseIntegrationSpec stubs
+               rotateSessionId(), because those requests share the runner's own session. So
+               these specs log in over HTTP, like the Location header block above, keep the
+               cookies from BEFORE the login, and prove they no longer reach the session.
+
+               No cookie name is hard-coded: Adobe uses CFID/CFTOKEN, Lucee cfid/cftoken
+               (plus JSESSIONID), BoxLang jsessionid. Lucee and BoxLang accept an old id
+               sent back to them, but the session behind it is empty, which is what counts.
+               Correct passwords only: a failure would count against 127.0.0.1. */
+            given( "a login over the wire (session fixation)", function() {
+
+                // Returns the cookies a response set, as name -> value. cfhttp gives a
+                // repeated header as a struct or array instead of a string. A cookie
+                // deleted in the same response (Max-Age=0) is skipped.
+                var cookiesFrom = function( required struct response ) {
+                    var jar = {};
+                    if ( !arguments.response.responseHeader.keyExists( "Set-Cookie" ) ) {
+                        return jar;
+                    }
+                    var raw = arguments.response.responseHeader[ "Set-Cookie" ];
+                    var lines = [];
+                    if ( isSimpleValue( raw ) ) {
+                        lines = [ raw ];
+                    } else if ( isArray( raw ) ) {
+                        lines = raw;
+                    } else {
+                        for ( var key in raw ) {
+                            lines.append( raw[ key ] );
+                        }
+                    }
+                    for ( var line in lines ) {
+                        var pair = listFirst( line, ";" );
+                        if ( !find( "=", pair ) || reFindNoCase( "max-age=0(;|$)", line ) ) {
+                            continue;
+                        }
+                        jar[ trim( listFirst( pair, "=" ) ) ] = listRest( pair, "=" );
+                    }
+                    return jar;
+                };
+
+                // One raw Cookie header: cfhttpparam type="cookie" re-encodes values on some engines.
+                var cookieHeader = function( required struct jar ) {
+                    var pairs = [];
+                    for ( var name in arguments.jar ) {
+                        pairs.append( name & "=" & arguments.jar[ name ] );
+                    }
+                    return pairs.toList( "; " );
+                };
+
+                var send = function( required string method, required string path, required struct jar, struct fields = {} ) {
+                    var response = "";
+                    cfhttp(
+                        url          = "http://127.0.0.1:#cgi.server_port##arguments.path#",
+                        method       = arguments.method,
+                        redirect     = false,
+                        timeout      = 20,
+                        throwOnError = false,
+                        result       = "response"
+                    ) {
+                        if ( !arguments.jar.isEmpty() ) {
+                            cfhttpparam( type = "header", name = "Cookie", value = cookieHeader( arguments.jar ) );
+                        }
+                        for ( var field in arguments.fields ) {
+                            cfhttpparam( type = "formfield", name = field, value = arguments.fields[ field ] );
+                        }
+                    }
+                    return response;
+                };
+
+                // The anonymous session a visitor (or an attacker) holds before signing in.
+                var anonymousSession = function() {
+                    var jar = cookiesFrom( send( "GET", "/login/", {} ) );
+                    expect( jar ).notToBeEmpty( "the login page set no session cookie" );
+                    return jar;
+                };
+
+                it( "gives the session a new id when a login completes", function() {
+                    var before = anonymousSession();
+
+                    var login = send( "POST", "/login/", before, {
+                        "username" : variables.VALID_USERS[ 1 ].emailAddress,
+                        "password" : variables.VALID_USERS[ 1 ].password
+                    } );
+                    expect( login.statusCode ).toInclude( "302", "the login did not succeed" );
+
+                    var issued = cookiesFrom( login );
+                    var changed = before.keyArray().filter( function( name ) {
+                        return issued.keyExists( name ) && issued[ name ] != before[ name ];
+                    } );
+                    expect( changed ).notToBeEmpty( "the login response set no new value for any session cookie" );
+
+                    // The new cookies are logged in, so the check below is not passing by accident.
+                    var after = duplicate( before );
+                    after.append( issued );
+                    expect( send( "GET", "/login/", after ).fileContent ).toInclude( 'data-testid="user-already"' );
+
+                    // The cookies from before the login reach no logged-in session.
+                    var old = send( "GET", "/login/", before ).fileContent;
+                    expect( old ).toInclude( 'data-testid="login-form"' );
+                    expect( old ).notToInclude( 'data-testid="user-already"' );
+                } );
+
+                it( "gives the session a new id when a login is pending a second step", function() {
+                    var before = anonymousSession();
+
+                    var login = send( "POST", "/login/", before, {
+                        "username" : variables.TWO_FACTOR_USER.emailAddress,
+                        "password" : variables.TWO_FACTOR_USER.password
+                    } );
+                    expect( login.statusCode ).toInclude( "302", "the password step did not succeed" );
+
+                    var after = duplicate( before );
+                    after.append( cookiesFrom( login ) );
+                    expect( send( "GET", "/login/two-factor/", after ).fileContent )
+                        .toInclude( 'data-testid="two-factor-form"', "the new cookies should reach the code page" );
+
+                    // Whoever planted the old id cannot use the pending login.
+                    expect( send( "GET", "/login/two-factor/", before ).fileContent )
+                        .notToInclude( 'data-testid="two-factor-form"' );
+                } );
+
+            } );
+
             /* The module's response security headers used to be three cfheader calls at the
                top of layouts/Main.cfm. They now come from LoginService.applyLayout(), which
                runs from BaseHandler.aroundHandler.

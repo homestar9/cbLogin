@@ -10,6 +10,19 @@ cbLogin is an MIT-licensed ColdBox module (CFML) that gives a host app its login
 
 The host plugs in through small interfaces. The module ships no storage, no audit backend and no providers of its own.
 
+## Issue Tracking
+
+Jira: https://angrysam.atlassian.net | Project: cbLogin | Use Atlassian MCP.
+
+For ticket-related work:
+
+- Read the description, acceptance criteria, and relevant comments before acting.
+- Move to "In Progress" when implementation starts.
+- Prefix related commits with the issue key. (e.g., `ISSUE-XX: Summary`).
+- When implementation and validation are complete, add one review comment briefly summarizing changes, results, remaining issues, and commit hashes; move to "Waiting" status.
+- Move to "Done" only after explicit user acceptance.
+- It is okay to work on on related tickets on a single branch.
+
 ## Two names, on purpose
 
 | Uses `cblogin` | Stays `login` |
@@ -67,7 +80,7 @@ A host MUST provide:
 - A User that implements `cblogin.interfaces.ILoginUser`. Its `canAuthenticate()` is the one gate applied to every way in, including remember-me recall.
 - A `cblogin.interfaces.ILoginAuditService`, named in `settings.auditService`. There is no default. `LoginService.getAuditService()` throws `login.MissingAuditService` on the first login request, not at boot.
 
-A host MAY set `security.humanVerifier`, `twoFactor.provider`, `twoFactor.enrolment.enabled`, `twoFactor.enrolment.event`, `deviceVerification.*` (an `IDeviceStore` is then required), `themeProvider`, `email.linkBaseUrl`, `views.*` and `styling.*`. `docs/configuration.md` documents each one, including the interception points and their data shapes. Changing a data shape is a breaking change.
+A host MAY set `security.humanVerifier`, `security.rotateSessionId`, `twoFactor.provider`, `twoFactor.enrolment.enabled`, `twoFactor.enrolment.event`, `deviceVerification.*` (an `IDeviceStore` is then required), `themeProvider`, `email.linkBaseUrl`, `views.*` and `styling.*`. `docs/configuration.md` documents each one, including the interception points and their data shapes. Changing a data shape is a breaking change.
 
 Every host interface has a compliance spec in `test-harness/tests/specs/unit/interfaces/`. Hosts copy these, so a new interface ships with one.
 
@@ -93,7 +106,8 @@ These apply everywhere in the repo.
    | Response security headers | `LoginService.resolveSecurityHeaders()` |
    | Theme, colour mode, class prefix | `LoginService.resolveTheme()` |
    | Layout setup for any page | `LoginService.applyLayout()` |
-   | Finishing a login from a new way in | `LoginService.completeLogin()` |
+   | Finishing any login (password, recall, 2FA, device code, passkey, SSO) | `LoginService.completeLogin()` |
+   | Giving the session a new id | `LoginService.rotateSessionId()` |
    | Who a set-up page acts for during a pending login | `LoginService.getPendingEnrolment()` |
    | Which set-up page is in use (host, built-in, none) | `LoginService.getTwoFactorEnrolmentPage()` |
    | The human check | `BaseHandler.verifyHumanOrFail()` |
@@ -102,7 +116,7 @@ These apply everywhere in the repo.
 
 5. **The module serves all of its own assets.** No CDN tag, no third-party URL, no inline `<script>`. Hosts rely on the login pages working under `default-src 'self'`.
 6. **Write a prefixed CSS class in full**: `#p#-name` in CFML, `cls( "name" )` in JS. PurgeCSS reads text, so a class built from a variable is deleted from the shipped CSS. The build fails on other forms.
-7. **Failure direction is deliberate.** A broken theme provider or remember-me service is logged and skipped, so nobody is locked out. A broken two-factor provider refuses the login, because skipping it would silently turn 2FA off. Device verification lets the user in when the code email fails, asks for a code when the store fails, and refuses past the per-user send cap (details in `models/AGENTS.md`).
+7. **Failure direction is deliberate.** A broken theme provider or remember-me service is logged and skipped, so nobody is locked out. A broken two-factor provider refuses the login, because skipping it would silently turn 2FA off. Device verification lets the user in when the code email fails, asks for a code when the store fails, and refuses past the per-user send cap (details in `models/AGENTS.md`). A session id that cannot be rotated is logged and the login goes on.
 8. **Everything except success is a failed attempt.** Only a successful login, password update, remember-me recall and logout count as successes. Everything else counts toward the IP throttle, including every password reset request.
 9. **Never reveal whether an account exists**, and never put a reset key, a reset link, a device code or a known-device token in interception data or logs.
 10. **Use PRC for internal data and RC only for user input.** Validate every value read from RC.

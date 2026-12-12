@@ -30,6 +30,11 @@ component extends="coldbox.system.testing.BaseTestCase" appMapping="/" {
         super.beforeAll();
         // Wire up the test object with dependencies
         application.wirebox.autowire( this );
+        // In-process requests share the test runner's own session and response, so a
+        // real sessionRotate() here would rotate the runner's session. This ColdBox
+        // instance belongs to the specs, so the stub does not leak into the running
+        // app. Real rotation is proven over the wire in MainTest.
+        prepareMock( getInstance( "LoginService@cblogin" ) ).$( "rotateSessionId" );
         // Override module settings for testing
         //overrideModuleSettings();
     }

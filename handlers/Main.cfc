@@ -108,22 +108,19 @@ component
                 // Check the human challenge before the password is ever tried.
                 verifyHumanOrFail( rc = rc, prc = prc );
 
-                // Authenticate the validated credentials.
-                loginService.authenticate( rc.username, rc.password );
+                // Authenticate the validated credentials. The login ends in LoginService,
+                // which saves the remember-me token, now or after a second step. The
+                // return target was already made safe by resolveTarget().
+                loginService.authenticate( rc.username, rc.password, {
+                    // LoginService ignores it while settings.rememberMe.enabled is false.
+                    "rememberMe" : ( isBoolean( rc.rememberMe ) && rc.rememberMe ) ? true : false,
+                    "target"     : rc.target
+                } );
 
                 // Authentication succeeded if no exception was thrown.
                 loginAttemptSuccess = true;
                 loginAttemptMessage = "Login Successful";
                 prc.success = true;
-                
-                // Save a remember-me token when the user selected the option.
-                if ( 
-                    settings.rememberMe.enabled && 
-                    isBoolean( rc.rememberMe ) && 
-                    rc.rememberMe 
-                ) {
-                    loginService.rememberMe( auth().getUserId() );
-                }
 
                 relocate( argumentCollection = parseRelocation( rc.target ) );
 
@@ -244,10 +241,10 @@ component
      * holdPendingLogin
      *
      * Finishes a submit whose password was right but which owes one more step
-     * (a two-factor code or set-up, or a device sign-in code): keeps the
-     * return target and the remember-me choice on the pending login, writes
-     * one audit row that does not count toward throttling, and relocates to
-     * the step's page. A correct password that never gets its code is worth
+     * (a two-factor code or set-up, or a device sign-in code): writes one
+     * audit row that does not count toward throttling, and relocates to the
+     * step's page. The pending login already holds the return target and the
+     * remember-me choice: `authenticate()` passed them in. A correct password that never gets its code is worth
      * seeing in the audit log.
      *
      * @event        The current request context.
@@ -263,11 +260,6 @@ component
         required string nextEvent
     ) {
 
-        // The return target was already made safe by resolveTarget().
-        loginService.updatePendingTwoFactor( {
-            "target"     : arguments.rc.target,
-            "rememberMe" : ( settings.rememberMe.enabled && isBoolean( arguments.rc.rememberMe ) && arguments.rc.rememberMe ) ? true : false
-        } );
 
         loginService.createAttempt(
             username = arguments.rc.username,

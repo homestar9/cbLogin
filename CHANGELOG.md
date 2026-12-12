@@ -29,11 +29,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not two-factor login, and is never called two-factor. See "Device
   verification" in `docs/configuration.md`.
 
+### Changed
+
+- **Breaking: the password is checked once (LOGIN-13).** The module now checks
+  the password itself, once, through your user service's
+  `isValidCredentials()`. It no longer calls the `authenticate()` of the
+  service named in `authenticationService`. If you replaced that service and
+  put work in its `authenticate()` (lockout counting, rehashing), move it to
+  `isValidCredentials()` or a `postAuthentication` listener. Before, the
+  password was checked twice on every sign-in while a two-factor provider was
+  set or device verification was on.
+- The module announces cbAuth's `preAuthentication`, `onInvalidCredentials`
+  and `postAuthentication` itself, with cbAuth's data. A user who owes a
+  two-factor or device code now gets `preAuthentication` and
+  `postAuthentication` when the password is posted (before: neither). A user
+  refused by `canAuthenticate()` now gets `postAuthentication` but is never
+  logged in, so `preLogin`, `postLogin`, `preLogout` and `postLogout` no longer
+  fire for them. See "cbAuth events" in `docs/configuration.md`.
+- Every login now ends in `LoginService.completeLogin()`, including a plain
+  password and remember-me recall. A password login therefore also ends a
+  half-finished single sign-on.
+- `LoginService.authenticate()` takes an optional third argument,
+  `context`, with `rememberMe` and `target`. `LoginService.updatePendingTwoFactor()`
+  now changes only `methodId` and `sendFailed`.
+
 ### Fixed
 
 - The `mailService` setting is now honored. The module used
   `mailService@cbmailservices` whatever the setting said.
 - The password-changed email encodes the user's display name.
+
+### Security
+
+- **New session id at login (LOGIN-14).** Every login, and every correct
+  password that still owes a second step, gives the session a new id through
+  `sessionRotate()`, so a session id planted before sign-in (session fixation)
+  is left with an empty session. A rotation that fails is logged and never
+  blocks a login. Adobe does not rotate J2EE (`jsessionid`) sessions; the
+  module logs one error when the id does not change. New setting
+  `security.rotateSessionId` (default `true`) for hosts that write their own
+  session cookies. See "Session ids at login" in `docs/configuration.md`.
 
 ## [4.3.0] - 2026-12-11
 

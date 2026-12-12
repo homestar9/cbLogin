@@ -39,7 +39,7 @@ It runs on every `/login/` request, GET and POST, and stores the result of one `
 
 ## Two-factor flow
 
-1. `Main` catches `twoFactorRequired`, saves `rc.target` and the remember-me choice on the pending login, writes one audit row and relocates to `/login/two-factor/`.
+1. `Main` passes `{ rememberMe, target }` to `loginService.authenticate()`, which keeps them on the pending login (or saves the token itself when there is no second step). It catches `twoFactorRequired`, writes one audit row and relocates to `/login/two-factor/`. `holdPendingLogin()` writes no pending keys.
 2. `TwoFactor.index` checks the code and finishes through `loginService.completeLogin()`. `TwoFactor.send` (POST-only) switches method or resends.
 3. With required set-up on (`twoFactor.enrolment.enabled` or `.event`), a right code for a user the provider says must enrol moves the pending login to stage `enrol` and relocates to the set-up page (`BaseHandler.relocateToEnrolment()`: the host's `event` when set, else `TwoFactorSetup.index`). `loadChallenge()` sends stage `enrol` there too. The set-up page posts to `TwoFactor.finish` (POST-only), which ends the login through `BaseHandler.finishEnrolment()` and `finishTwoFactorEnrolment()`.
 4. `TwoFactorSetup` is the built-in page. `loadEnrolment()` runs first in every action: it stops for `prc.blocked`, sends `Cache-Control: no-store`, throws `NotFound` unless the built-in page is the one in use, and reads the pending set-up (the stored id for `index`, the posted `enrolmentId` for every POST; an empty or wrong id is "timed out"). `start`, `confirm` and `resend` are POST-only. Recovery codes are rendered from the `confirm` response and never stored; with none, `confirm` calls `finishEnrolment()` itself.
@@ -54,7 +54,7 @@ It runs on every `/login/` request, GET and POST, and stores the result of one `
 
 ## Device verification
 
-1. `Main` catches `deviceVerificationRequired` and goes through the same `holdPendingLogin()` as `twoFactorRequired` (target, remember-me, one `success: true` audit row, relocate to `/login/device/`). Its audit text names the device check; never build it with `twoFactorStep()`. `deviceCodeLimited` shows an error and writes one failed audit row; it is not announced.
+1. `Main` catches `deviceVerificationRequired` and goes through the same `holdPendingLogin()` as `twoFactorRequired` (one `success: true` audit row, relocate to `/login/device/`). Its audit text names the device check; never build it with `twoFactorStep()`. `deviceCodeLimited` shows an error and writes one failed audit row; it is not announced.
 2. `DeviceChecks.index` checks the code through `loginService.verifyDeviceCode()`, then `completeLogin()`, then `deviceVerification.rememberDevice()`, then announces `onDeviceVerified` and `onLoginAttempt`. `DeviceChecks.send` (POST-only) resends.
 3. `loadPending()` runs first in both actions: `NotFound` while the feature is off, stop for `prc.blocked`, clear for a logged-in visitor, and send a pending login in another stage to its own page. `TwoFactor.loadChallenge()` and `TwoFactorSetup` send stage `device` here.
 
