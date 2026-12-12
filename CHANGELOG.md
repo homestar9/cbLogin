@@ -93,6 +93,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `security.rotateSessionId` (default `true`) for hosts that write their own
   session cookies. See "Session ids at login" in `docs/configuration.md`.
 
+
+### Upgrading from 4.x
+
+Most hosts need no code change. Check these four things before you deploy.
+
+1. **Move work out of `authenticate()`.** The module no longer calls the
+   `authenticate()` of the service named in `authenticationService`; it checks
+   the password once through your user service's `isValidCredentials()`. If you
+   replaced the authentication service and put work in its `authenticate()`
+   (lockout counting, password rehashing, logging), move that work to
+   `isValidCredentials()` or to a `postAuthentication` listener. Nothing fails
+   if you skip this: the work just stops running.
+2. **Review your cbAuth event listeners.** A user who still owes a two-factor
+   or device code now gets `preAuthentication` and `postAuthentication` when
+   the password is posted, before they are logged in. `postAuthentication`
+   means "the password was right", not "logged in": listen to `postLogin` for
+   that. A user refused by `canAuthenticate()` no longer triggers `preLogin`,
+   `postLogin`, `preLogout` or `postLogout`. See "cbAuth events" in
+   `docs/configuration.md`.
+3. **Check your session events.** Every login now gives the session a new id.
+   On Lucee and BoxLang that runs your `onSessionEnd()` for the old session at
+   each login, and BoxLang also runs `onSessionStart()` for the new one. Make
+   sure those handlers do not log the user out or clear data the login needs.
+   On Adobe with J2EE sessions (`jsessionid`) the id cannot change, and the
+   module logs one error at the first login: switch to ColdFusion sessions, or
+   set `security.rotateSessionId = false` if you rotate the id yourself. See
+   "Session ids at login" in `docs/configuration.md`.
+4. **Update LogBox filters, if you have any.** Theme and security-header
+   warnings now log under `cblogin.models.LoginTheme` and
+   `cblogin.models.SecurityHeaders` instead of `cblogin.models.LoginService`.
+
+If you call `LoginService.updatePendingTwoFactor()` yourself, it now changes
+only `methodId` and `sendFailed`. Device verification is new and off by
+default; turn it on when you are ready (see "Device verification" in
+`docs/configuration.md`).
+
 ## [4.3.0] - 2026-12-11
 
 ### Added
