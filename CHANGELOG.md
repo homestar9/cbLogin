@@ -39,6 +39,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pending login and any single sign-on round trip in one call; the logout page
   and every finished login use it. Open passkey challenges are kept, as before.
 
+- **Theme and security-header code has its own home (LOGIN-15).** The theme
+  (colour mode, palette, accent, prefix and the theme provider) moved into a new
+  internal model, `LoginTheme`, and the response security headers into
+  `SecurityHeaders`. Every `LoginService` method keeps its name and behavior,
+  including `applyLayout()`, `resolveTheme()`, `mergeProviderTheme()` and
+  `resolveSecurityHeaders()`. One visible difference: their log lines now use
+  those models' LogBox categories (`cblogin.models.LoginTheme` and
+  `cblogin.models.SecurityHeaders`). If you filter LogBox on the `LoginService`
+  category to see theme or header warnings, add these two.
+
 - **Breaking: the password is checked once (LOGIN-13).** The module now checks
   the password itself, once, through your user service's
   `isValidCredentials()`. It no longer calls the `authenticate()` of the

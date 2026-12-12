@@ -129,7 +129,7 @@ Integration tests exercise the full request lifecycle of the login module's hand
 
 ### Header specs assert shape, not values
 
-The harness's cbsecurity replaces the module's `X-Frame-Options` and `Referrer-Policy` on the wire. Integration specs in `MainTest` therefore assert the shape of the response (one header per name, no CSP). The module's own values are pinned by unit specs on `resolveSecurityHeaders()`.
+The harness's cbsecurity replaces the module's `X-Frame-Options` and `Referrer-Policy` on the wire. Integration specs in `MainTest` therefore assert the shape of the response (one header per name, no CSP). The module's own values are pinned by `SecurityHeadersTest` (`SecurityHeaders.resolve()`), and their sending by the `applyLayout` specs in `LoginServiceTest`.
 
 ### Specs that must keep their inputs
 

@@ -19,6 +19,8 @@ component
     property name="wirebox" inject="wirebox";
     property name="logger" inject="logbox:logger:{this}";
 
+    include "../udf/warnOnce.cfm";
+
     // The default cookie name, used when `deviceVerification.cookieName` is not a valid name.
     variables.DEFAULT_COOKIE_NAME = "cblogin_device";
 
@@ -265,10 +267,11 @@ component
             return name;
         }
 
-        if ( !variables.keyExists( "cookieNameWarned" ) ) {
-            variables.cookieNameWarned = true;
-            logger.error( "login: deviceVerification.cookieName '#name#' may only hold letters, digits, _ and -; using '#variables.DEFAULT_COOKIE_NAME#'." );
-        }
+        warnOnce(
+            "cookieName",
+            "login: deviceVerification.cookieName '#name#' may only hold letters, digits, _ and -; using '#variables.DEFAULT_COOKIE_NAME#'.",
+            "error"
+        );
 
         return variables.DEFAULT_COOKIE_NAME;
 

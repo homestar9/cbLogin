@@ -260,7 +260,9 @@ under `default-src 'self'`.
 ## Theme architecture
 
 `LoginService.resolveTheme()` is the single source of truth for the color mode,
-palette, accent and class prefix. `mergeProviderTheme()` validates what a theme
+palette, accent and class prefix. It delegates to `models/LoginTheme.cfc`, where
+the logic lives; the response security headers live in
+`models/SecurityHeaders.cfc` the same way. `mergeProviderTheme()` validates what a theme
 provider (`settings.themeProvider`, see `ILoginThemeProvider`) returns and lays
 it over the standalone theme. A provider that fails is logged once and ignored.
 

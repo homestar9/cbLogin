@@ -12,11 +12,10 @@ component
     property name="requestService" inject="coldbox:RequestService";
     property name="router" inject="coldbox:router";
     property name="logger" inject="logbox:logger:{this}";
-    property name="accentPalette" inject="AccentPalette@cblogin";
-    property name="moduleConfig" inject="coldbox:moduleConfig:cblogin";
+    property name="loginTheme" inject="LoginTheme@cblogin";
+    property name="securityHeaders" inject="SecurityHeaders@cblogin";
 
-    // Manifest keys of the kit palettes, e.g. resources/kits/nocturne/themes/emerald.css.
-    variables.PALETTE_ENTRY_PATTERN = "^resources/kits/nocturne/themes/([a-z][a-z0-9-]*)\.css$";
+    include "../udf/warnOnce.cfm";
 
     // The pending login, the set-up step, the device code, the SSO round trip and the
     // passkey challenges live in the session through PendingLogins, which owns their
@@ -2603,431 +2602,80 @@ component
     /**
      * resolveTheme
      *
-     * Validates `settings.styling` and returns everything the login layout needs
-     * to render the standalone look: the class prefix, the colour-mode rules the
-     * boot script reads, which stylesheets to load, and the accent CSS. It is the
-     * single source of truth for the valid `theme` and `palette` values.
-     *
-     * Deprecated and unknown values are mapped and logged ONCE per value for the
-     * life of the app (see `warnOnce()`), not on every request.
-     *
-     * Returned struct (3.0):
-     *   provider       - False here; true once a theme provider supplied the theme.
-     *   prefix         - Class prefix for kit blocks in the views ("login").
-     *   name           - Stamped as `<html data-theme-name>` ("login").
-     *   mode           - `styling.theme` after deprecations: auto, light, dark or unstyled.
-     *   modes          - Modes the page supports, space separated, first preferred.
-     *   defaultMode    - auto, light or dark: what the boot script uses with no saved choice.
-     *   initialMode    - The concrete mode the server prints in `<html data-theme>`.
-     *   allowUserMode  - Whether a saved choice applies (false: these pages have no picker).
-     *   modeStorageKey - localStorage key the boot script reads ("" = none).
-     *   legacyModeKey  - Older key the boot script migrates once ("" = none).
-     *   shipKit        - Whether to load the kit + module stylesheet (standalone.scss).
-     *   shipModuleCss  - Whether the module's own blocks ship (always with the kit here).
-     *   palette        - A valid kit palette name, or "".
-     *   paletteEntry   - That palette's Vite entry key, or "".
-     *   accent         - The accepted accent colour as configured, or "" when it was
-     *                    empty or rejected. For reference only; the layout prints accentCss.
-     *   accentCss      - The accent ramp from AccentPalette, or "". Computed hex only:
-     *                    the host's string never reaches the page.
-     *   headMarkup     - Raw head markup from a provider ("" here).
-     *   htmlAttributes - Extra `<html>` attributes from a provider ({} here).
-     *   logo           - Logo URL for the brand area ("" = the module's own light and dark logos).
-     *
-     * With a provider theme (see `ILoginThemeProvider`), the result is passed through
-     * `mergeProviderTheme()`, which validates the provider's values over these.
-     *
-     * The 2.x keys (key, bodyClass, bsColorMode, shipStructural, shipTheme) were
-     * removed in 3.0 with the Bootstrap layout.
+     * The single source of truth for the valid `theme` and `palette` values:
+     * validates `settings.styling` and returns `prc.theme`. Delegates to
+     * `LoginTheme.resolveTheme()`, which documents the returned keys.
      *
      * @styling       The module's settings.styling struct.
      * @providerTheme What the configured theme provider returned for this request
      *                ({} = none, or it failed; see `fetchProviderTheme()`).
      */
     struct function resolveTheme( required struct styling, struct providerTheme = {} ) {
-
-        var requested = arguments.styling.keyExists( "theme" ) ? trim( arguments.styling.theme ) : "auto";
-        var mode      = resolveThemeMode( requested );
-        var shipCss   = ( mode != "unstyled" );
-
-        var palette = "";
-        if ( shipCss && arguments.styling.keyExists( "palette" ) ) {
-            palette = resolvePalette( arguments.styling.palette );
-        }
-
-        var accentCss = "";
-        var seed      = arguments.styling.keyExists( "accent" ) ? trim( arguments.styling.accent ) : "";
-        if ( shipCss && len( seed ) ) {
-            accentCss = accentPalette.tokensFor( seed );
-            if ( !len( accentCss ) ) {
-                warnOnce(
-                    "accent:" & lCase( seed ),
-                    "login: styling.accent '#left( seed, 64 )#' is not a ##rgb, ##rrggbb or oklch() colour, so it is ignored. "
-                    & "3.0 builds the kit's accent ramp from the colour and needs one of those forms."
-                );
-            }
-        }
-
-        var theme = {
-            "provider"       : false,
-            "prefix"         : "login",
-            "name"           : "login",
-            "mode"           : mode,
-            "modes"          : ( mode == "light" ? "light" : mode == "dark" ? "dark" : "light dark" ),
-            "defaultMode"    : ( listFind( "light,dark", mode ) ? mode : "auto" ),
-            // `auto` paints light until the boot script reads the OS, so a visitor
-            // without JavaScript gets light.
-            "initialMode"    : ( mode == "dark" ? "dark" : "light" ),
-            "allowUserMode"  : false,
-            "modeStorageKey" : "",
-            "legacyModeKey"  : "",
-            "shipKit"        : shipCss,
-            "shipModuleCss"  : shipCss,
-            "palette"        : palette,
-            "paletteEntry"   : ( len( palette ) ? "resources/kits/nocturne/themes/#palette#.css" : "" ),
-            "accent"         : ( len( accentCss ) ? seed : "" ),
-            "accentCss"      : accentCss,
-            "headMarkup"     : "",
-            "htmlAttributes" : {},
-            "logo"           : ( arguments.styling.keyExists( "logo" ) ? trim( arguments.styling.logo ) : "" )
-        };
-
-        if ( !structIsEmpty( arguments.providerTheme ) ) {
-            return mergeProviderTheme( theme, arguments.providerTheme );
-        }
-        return theme;
+        return loginTheme.resolveTheme( arguments.styling, arguments.providerTheme );
     }
 
 
     /**
      * fetchProviderTheme
      *
-     * Asks the configured theme provider (`settings.themeProvider`) for this request's
-     * theme. Soft-fails like `rememberMeService`: a provider that cannot be resolved,
-     * throws, or returns something other than a struct is logged once and treated as
-     * absent, so the login page renders its standalone look instead of an error. A
-     * broken provider must never lock users out.
-     *
-     * The answer is kept in `prc._loginProviderTheme` for the rest of the request:
-     * `handlers/Widgets.cfc` runs another event, so `applyLayout()` can run twice.
+     * Asks the host's theme provider for this request's theme, soft-failing to
+     * `{}`. Delegates to `LoginTheme.fetchProviderTheme()`.
      *
      * @event The current request context.
      * @prc   The private request collection (holds the per-request memo).
      */
     struct function fetchProviderTheme( required any event, required struct prc ) {
-
-        if ( !len( settings.themeProvider ) ) {
-            return {};
-        }
-        if ( structKeyExists( arguments.prc, "_loginProviderTheme" ) ) {
-            return arguments.prc._loginProviderTheme;
-        }
-
-        var result = {};
-        try {
-            var answer = wirebox.getInstance( settings.themeProvider ).getLoginTheme( arguments.event );
-            if ( !isNull( answer ) && isStruct( answer ) ) {
-                result = answer;
-            } else {
-                warnOnce(
-                    "provider:notstruct",
-                    "login: theme provider '#settings.themeProvider#' did not return a struct; using the standalone look.",
-                    "error"
-                );
-            }
-        } catch ( any e ) {
-            warnOnce(
-                "provider:" & e.type & ":" & e.message,
-                "login: theme provider '#settings.themeProvider#' failed (#e.type#: #e.message#); using the standalone look.",
-                "error"
-            );
-        }
-
-        arguments.prc._loginProviderTheme = result;
-        return result;
+        return loginTheme.fetchProviderTheme( arguments.event, arguments.prc );
     }
 
 
     /**
      * mergeProviderTheme
      *
-     * Validates a theme provider's answer and lays it over the standalone theme. Every
-     * value is checked; an invalid one keeps the standalone value (or the documented
-     * default), and unknown keys are ignored. Without a valid `prefix` the provider is
-     * ignored entirely and the standalone theme comes back unchanged (logged once).
-     *
-     * Under a provider the module ships no kit, palette or accent of its own: the
-     * provider's `headMarkup` brings them. `unstyled` still drops the module CSS, but
-     * `headMarkup` is printed anyway, because it is the host's own choice.
+     * Validates a theme provider's answer and lays it over the standalone
+     * theme. Delegates to `LoginTheme.mergeProviderTheme()`.
      *
      * @theme    The standalone theme from `resolveTheme()`.
      * @provider What the provider returned.
      */
     struct function mergeProviderTheme( required struct theme, required struct provider ) {
-
-        var p = arguments.provider;
-
-        var prefix = p.keyExists( "prefix" ) && isSimpleValue( p.prefix ) ? trim( p.prefix ) : "";
-        if ( !reFind( "^[a-z][a-z0-9]*$", prefix ) ) {
-            warnOnce(
-                "provider:prefix:" & left( prefix, 64 ),
-                "login: theme provider '#settings.themeProvider#' returned no valid prefix ('#left( prefix, 64 )#'); "
-                & "it must be lowercase letters and digits, starting with a letter. Using the standalone look.",
-                "error"
-            );
-            return arguments.theme;
-        }
-
-        var merged = duplicate( arguments.theme );
-        merged[ "provider" ] = true;
-        merged[ "prefix" ]   = prefix;
-        merged[ "name" ]     = providerValue( p, "name", "^[a-z][a-z0-9-]*$", prefix );
-
-        // Modes: light and/or dark, in the provider's order, no repeats.
-        var modes = [];
-        if ( p.keyExists( "modes" ) && isSimpleValue( p.modes ) ) {
-            for ( var m in listToArray( lCase( p.modes ), " " ) ) {
-                if ( listFind( "light,dark", m ) && !arrayFind( modes, m ) ) {
-                    modes.append( m );
-                }
-            }
-        }
-        if ( !arrayLen( modes ) ) {
-            modes = [ "light", "dark" ];
-        }
-        merged[ "modes" ]       = arrayToList( modes, " " );
-        merged[ "defaultMode" ] = providerValue( p, "defaultMode", "^(auto|light|dark)$", "auto" );
-        var initial             = providerValue( p, "initialMode", "^(light|dark)$", "" );
-        merged[ "initialMode" ] = arrayFind( modes, initial ) ? initial : modes[ 1 ];
-
-        merged[ "allowUserMode" ]  = p.keyExists( "allowUserMode" ) && isBoolean( p.allowUserMode ) && p.allowUserMode;
-        merged[ "modeStorageKey" ] = providerValue( p, "modeStorageKey", "^[a-z0-9_-]*$", "" );
-        merged[ "legacyModeKey" ]  = providerValue( p, "legacyModeKey", "^[a-z0-9_-]*$", "" );
-
-        // Trusted: built by the host's own code (see ILoginThemeProvider).
-        merged[ "headMarkup" ] = p.keyExists( "headMarkup" ) && isSimpleValue( p.headMarkup ) ? p.headMarkup : "";
-
-        // Extra <html> attributes: data-* only, simple values, nothing the module owns.
-        // Sorted, so the markup is the same on every engine.
-        var attributes = structNew( "ordered" );
-        if ( p.keyExists( "htmlAttributes" ) && isStruct( p.htmlAttributes ) ) {
-            var names = structKeyArray( p.htmlAttributes );
-            arraySort( names, "textnocase" );
-            for ( var attrName in names ) {
-                var key = lCase( attrName );
-                if ( reFind( "^data-[a-z0-9-]+$", key )
-                    && !reFind( "^data-(theme|mode-|login-)", key )
-                    && isSimpleValue( p.htmlAttributes[ attrName ] ) ) {
-                    attributes[ key ] = p.htmlAttributes[ attrName ];
-                }
-            }
-        }
-        merged[ "htmlAttributes" ] = attributes;
-
-        if ( p.keyExists( "logo" ) && isSimpleValue( p.logo ) && len( trim( p.logo ) ) ) {
-            merged[ "logo" ] = trim( p.logo );
-        }
-
-        // The provider brings the kit, palette and accent; the module only adds its own blocks.
-        var shipModuleCss = !( p.keyExists( "shipModuleCss" ) && isBoolean( p.shipModuleCss ) && !p.shipModuleCss );
-        merged[ "shipKit" ]       = false;
-        merged[ "shipModuleCss" ] = shipModuleCss && arguments.theme.mode != "unstyled";
-        merged[ "palette" ]       = "";
-        merged[ "paletteEntry" ]  = "";
-        merged[ "accentCss" ]     = "";
-
-        return merged;
-    }
-
-
-    /**
-     * providerValue
-     *
-     * One simple value from a provider theme when it matches the pattern, else the
-     * fallback.
-     *
-     * @provider The provider's struct.
-     * @key      The key to read.
-     * @pattern  A regex the value must match (case-sensitive).
-     * @fallback What to use when the key is missing or invalid.
-     */
-    private string function providerValue( required struct provider, required string key, required string pattern, required string fallback ) {
-        if ( arguments.provider.keyExists( arguments.key ) && isSimpleValue( arguments.provider[ arguments.key ] ) ) {
-            var value = trim( arguments.provider[ arguments.key ] );
-            if ( reFind( arguments.pattern, value ) ) {
-                return value;
-            }
-        }
-        return arguments.fallback;
-    }
-
-
-    /**
-     * resolveThemeMode
-     *
-     * Maps a `styling.theme` value to a 3.0 mode: auto, light, dark or unstyled.
-     * Deprecated 2.x values map to their nearest 3.0 value, and they and unknown
-     * values are logged once each.
-     *
-     * @requested The configured theme value (any casing).
-     */
-    private string function resolveThemeMode( required string requested ) {
-
-        var value = lCase( arguments.requested );
-
-        if ( listFind( "auto,light,dark,unstyled", value ) ) {
-            return value;
-        }
-
-        if ( listFind( "simpleauto,simplelight,simpledark", value ) ) {
-            var mapped = replace( value, "simple", "" );
-            warnOnce(
-                "theme:" & value,
-                "login: styling.theme '#arguments.requested#' is deprecated in 3.0; using '#mapped#'. "
-                & "The glass and flat looks were replaced by the Nocturne kit."
-            );
-            return mapped;
-        }
-
-        if ( value == "none" ) {
-            warnOnce(
-                "theme:none",
-                "login: styling.theme 'none' is deprecated in 3.0; using 'auto'. The --login-* colour tokens it relied on no longer exist. "
-                & "Restyle with styling.additionalStylesheet over the kit's --ntn-* tokens, or use 'unstyled' to ship no module CSS."
-            );
-            return "auto";
-        }
-
-        warnOnce(
-            "theme:" & value,
-            "login: unknown styling.theme '#left( arguments.requested, 64 )#'; falling back to 'auto'. Valid values: auto, light, dark, unstyled."
-        );
-        return "auto";
-    }
-
-
-    /**
-     * resolvePalette
-     *
-     * Returns the palette name when it is one the build produced, else "" (with
-     * a warning logged once). Checking against the built manifest, rather than a
-     * hard-coded list, means a palette the layout asks mixr for always exists, so
-     * a kit upgrade can never turn a setting into an `EntryNotFound` error.
-     *
-     * @requested The configured palette name.
-     */
-    private string function resolvePalette( required string requested ) {
-
-        var value = lCase( trim( arguments.requested ) );
-        if ( !len( value ) ) {
-            return "";
-        }
-
-        var valid = getPaletteNames();
-        if ( arrayFind( valid, value ) ) {
-            return value;
-        }
-
-        warnOnce(
-            "palette:" & value,
-            "login: unknown styling.palette '#left( arguments.requested, 64 )#'; using the kit's default accent. "
-            & "Valid values: #( arrayLen( valid ) ? arrayToList( valid, ', ' ) : '(none built)' )#."
-        );
-        return "";
+        return loginTheme.mergeProviderTheme( arguments.theme, arguments.provider );
     }
 
 
     /**
      * getPaletteNames
      *
-     * The kit palettes present in `includes/vite-manifest.json`, read once and
-     * kept for the life of the singleton. An unreadable manifest yields an
-     * empty list (and one logged error), so every palette setting is ignored
-     * rather than breaking the page.
+     * The kit palettes in the built Vite manifest. Delegates to
+     * `LoginTheme.getPaletteNames()`.
      */
     array function getPaletteNames() {
+        return loginTheme.getPaletteNames();
+    }
 
-        if ( structKeyExists( variables, "paletteNames" ) ) {
-            return variables.paletteNames;
-        }
 
-        var names = [];
-        try {
-            var manifest = deserializeJSON( fileRead( moduleConfig.path & "/includes/vite-manifest.json" ) );
-            for ( var entry in manifest ) {
-                if ( reFind( variables.PALETTE_ENTRY_PATTERN, entry ) ) {
-                    names.append( reReplace( entry, variables.PALETTE_ENTRY_PATTERN, "\1" ) );
-                }
-            }
-            arraySort( names, "text" );
-        } catch ( any e ) {
-            warnOnce( "manifest", "login: could not read the Vite manifest to list the kit palettes (#e.message#); styling.palette is ignored.", "error" );
-        }
-
-        variables.paletteNames = names;
-        return names;
+    /**
+     * getBootScriptHash
+     *
+     * A short hash of the colour-mode boot script, for cache busting.
+     * Delegates to `LoginTheme.getBootScriptHash()`.
+     */
+    string function getBootScriptHash() {
+        return loginTheme.getBootScriptHash();
     }
 
 
     /**
      * resolveSecurityHeaders
      *
-     * Validates `settings.securityHeaders` and returns the response headers the
-     * login pages should send. Only headers with a usable value are included, so
-     * an empty setting means that header is not sent at all.
-     *
-     * Every value is checked before it is emitted. An unrecognized
-     * `frameOptions` or `referrerPolicy` value is dropped and logged rather than
-     * sent, because a typo that silently disables a security header is worse
-     * than a missing one you can see in the log. Values containing a carriage
-     * return or line feed are dropped as well, which blocks response splitting
-     * through a host's configuration.
-     *
-     * The module ships NO Content-Security-Policy. A CSP applies to the whole
-     * page, and only the host knows which script, style and frame sources its
-     * login page needs. See "Response security headers" in docs/configuration.md.
+     * Validates `settings.securityHeaders` and returns the headers the login
+     * pages send. The module ships no Content-Security-Policy. Delegates to
+     * `SecurityHeaders.resolve()`.
      *
      * @securityHeaders The module's settings.securityHeaders struct.
      */
     struct function resolveSecurityHeaders( required struct securityHeaders ) {
-
-        var config = arguments.securityHeaders;
-
-        // Fall back to the shipped defaults so a partial struct is safe.
-        var csp      = config.keyExists( "contentSecurityPolicy" ) ? trim( config.contentSecurityPolicy ) : "";
-        var frame    = config.keyExists( "frameOptions" )          ? trim( config.frameOptions )          : "SAMEORIGIN";
-        var referrer = config.keyExists( "referrerPolicy" )        ? trim( config.referrerPolicy )        : "strict-origin";
-
-        // Ordered so the emitted headers keep a predictable order across engines.
-        var headers = structNew( "ordered" );
-
-        // The policy is free-form, so it only gets the header-injection check.
-        if ( len( csp ) && isEmittableHeaderValue( "Content-Security-Policy", csp ) ) {
-            headers[ "Content-Security-Policy" ] = csp;
-        }
-
-        // ALLOW-FROM was removed from the spec, so these are the only two values
-        // browsers still honor.
-        if ( len( frame ) ) {
-            var frameIdx = listFindNoCase( "DENY,SAMEORIGIN", frame );
-            if ( frameIdx ) {
-                headers[ "X-Frame-Options" ] = uCase( frame );
-            } else {
-                logger.warn( "login: unknown securityHeaders.frameOptions '#frame#'; header not sent. Valid values: DENY, SAMEORIGIN." );
-            }
-        }
-
-        if ( len( referrer ) ) {
-            var validReferrer = "no-referrer,no-referrer-when-downgrade,origin,origin-when-cross-origin,same-origin,strict-origin,strict-origin-when-cross-origin,unsafe-url";
-            var referrerIdx   = listFindNoCase( validReferrer, referrer );
-            if ( referrerIdx ) {
-                headers[ "Referrer-Policy" ] = listGetAt( validReferrer, referrerIdx );
-            } else {
-                logger.warn( "login: unknown securityHeaders.referrerPolicy '#referrer#'; header not sent. Valid values: #validReferrer#." );
-            }
-        }
-
-        return headers;
+        return variables.securityHeaders.resolve( arguments.securityHeaders );
     }
 
 
@@ -3038,7 +2686,8 @@ component
      * handler. It publishes the login settings, theme and resolved security
      * headers, sends those headers, then initializes the script and style
      * arrays. It does not set `prc.entryPoint`, `prc.viewConfig`, or the
-     * response status.
+     * response status. The theme comes from `LoginTheme` and the headers from
+     * `SecurityHeaders`; this method wires them together.
      *
      * The security headers are sent here rather than from `layouts/Main.cfm`
      * because the layout is replaceable: `layoutParentLookup` lets a host shadow
@@ -3057,18 +2706,10 @@ component
         );
 
         arguments.prc.settings        = settings;
-        arguments.prc.theme           = resolveTheme( settings.styling, fetchProviderTheme( arguments.event, arguments.prc ) );
-        arguments.prc.securityHeaders = resolveSecurityHeaders( settings.securityHeaders );
+        arguments.prc.theme           = loginTheme.forRequest( arguments.event, arguments.prc );
+        arguments.prc.securityHeaders = variables.securityHeaders.resolve( settings.securityHeaders );
 
-        // The colour-mode boot script is a plain file under includes/boot/, served by
-        // the module itself (not a Vite entry), so its URL is built here. The content
-        // hash in the query string changes whenever the file does, so a browser never
-        // runs a stale copy. `version` busts the cache of queued prc.styles files.
-        var moduleRoot = arguments.event.getModuleRoot( "cblogin" );
-        arguments.prc.theme[ "bootScriptUrl" ] = moduleRoot & "/includes/boot/mode-boot.js?v=" & getBootScriptHash();
-        arguments.prc.theme[ "version" ]       = moduleConfig.keyExists( "version" ) ? moduleConfig.version : "";
-
-        emitSecurityHeaders( arguments.event, arguments.prc.securityHeaders );
+        variables.securityHeaders.emit( arguments.event, arguments.prc.securityHeaders );
 
         if ( !structKeyExists( arguments.prc, "scripts" ) ) {
             arguments.prc.scripts = [];
@@ -3077,113 +2718,6 @@ component
             arguments.prc.styles = [];
         }
 
-    }
-
-
-    /**
-     * getBootScriptHash
-     *
-     * A short hash of `includes/boot/mode-boot.js`, read once and kept for the
-     * life of the singleton. Used to cache-bust the boot script URL. Falls back
-     * to the module version if the file cannot be read.
-     */
-    string function getBootScriptHash() {
-
-        if ( !structKeyExists( variables, "bootScriptHash" ) ) {
-            try {
-                variables.bootScriptHash = left( lCase( hash( fileRead( moduleConfig.path & "/includes/boot/mode-boot.js" ), "MD5" ) ), 10 );
-            } catch ( any e ) {
-                variables.bootScriptHash = moduleConfig.keyExists( "version" ) ? moduleConfig.version : "0";
-            }
-        }
-        return variables.bootScriptHash;
-    }
-
-
-    /**
-     * warnOnce
-     *
-     * Logs a configuration problem the first time it is seen and stays quiet
-     * after that. LoginService is a singleton, so the memo lasts for the life of
-     * the app (until a reinit). Theme settings are resolved on every request, and
-     * without this a single bad value would write the same warning on every page
-     * view.
-     *
-     * @key     Identifies the problem; the same key logs only once.
-     * @message The log message.
-     * @level   "warn" (default) or "error".
-     */
-    private void function warnOnce( required string key, required string message, string level = "warn" ) {
-
-        if ( !structKeyExists( variables, "warnedOnce" ) ) {
-            variables.warnedOnce = {};
-        }
-        if ( variables.warnedOnce.keyExists( arguments.key ) ) {
-            return;
-        }
-        variables.warnedOnce[ arguments.key ] = true;
-
-        if ( arguments.level == "error" ) {
-            logger.error( arguments.message );
-        } else {
-            logger.warn( arguments.message );
-        }
-    }
-
-
-    /**
-     * emitSecurityHeaders
-     *
-     * Sends each resolved header on the response.
-     *
-     * `setHTTPHeader()` calls the servlet response's `setHeader()`, which
-     * REPLACES an existing header of the same name. `cfheader` appends instead,
-     * and two `Content-Security-Policy` headers are enforced as their
-     * intersection with no error reported anywhere. Replacing guarantees exactly
-     * one header per name.
-     *
-     * The `name` and `value` arguments MUST be named. `setHTTPHeader()` takes
-     * `statusCode` first and branches on whether it was passed, so a positional
-     * call sets a status code instead of a header.
-     *
-     * `event` is declared `any` because BoxLang enforces declared types and
-     * cannot resolve a bare `RequestContext` name.
-     *
-     * @event   The current request context.
-     * @headers The resolved header name/value pairs.
-     */
-    private void function emitSecurityHeaders( required any event, required struct headers ) {
-
-        for ( var headerName in arguments.headers ) {
-            arguments.event.setHTTPHeader(
-                name  = headerName,
-                value = arguments.headers[ headerName ]
-            );
-        }
-
-    }
-
-
-    /**
-     * isEmittableHeaderValue
-     *
-     * Returns false when a configured header value contains a carriage return or
-     * line feed. Those characters would end the header early and let the rest of
-     * the value be read as additional headers or as response body, which is
-     * response splitting. Module settings can come from an environment variable,
-     * so the value is checked rather than trusted.
-     *
-     * @name  The header name, used only for the warning.
-     * @value The configured value.
-     */
-    private boolean function isEmittableHeaderValue( required string name, required string value ) {
-
-        if ( findOneOf( chr( 13 ) & chr( 10 ), arguments.value ) ) {
-            logger.warn( "login: securityHeaders value for '#arguments.name#' contains a line break; header not sent." );
-            return false;
-        }
-
-        return true;
     }
 
 

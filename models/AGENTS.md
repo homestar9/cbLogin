@@ -1,6 +1,6 @@
 # AGENTS.md: models/
 
-Rules for `LoginService.cfc`, `PendingLogins.cfc`, `DeviceVerification.cfc` and `AccentPalette.cfc`. Extends the root [AGENTS.md](../AGENTS.md). `LoginService` is a WireBox singleton, so reinit (`?fwreinit=1`) after editing it, before trusting an integration spec.
+Rules for `LoginService.cfc` and the leaf models it injects: `PendingLogins.cfc`, `DeviceVerification.cfc`, `LoginTheme.cfc`, `SecurityHeaders.cfc` and `AccentPalette.cfc`. Extends the root [AGENTS.md](../AGENTS.md). `LoginService` is a WireBox singleton, so reinit (`?fwreinit=1`) after editing it, before trusting an integration spec.
 
 ## Redirect target: `resolveRedirectTarget( target, allowedHosts, fallback )`
 
@@ -42,17 +42,21 @@ ColdBox builds absolute links from `X-Forwarded-Host` or `CGI.HTTP_HOST`, and a 
 
 The interceptor and the audit service both call `getIpAddress()`, so throttling and audit use the same value. Proxy headers count only when `security.trustUpstream` is true (default false). `resolveClientIp()` takes the RIGHTMOST entry of `security.upstreamIpHeader`. Proxies append, so the leftmost entry is whatever the client typed. Never use `listFirst()`.
 
-## Security headers: `resolveSecurityHeaders()`
+## Leaf models behind `LoginService`
 
-Pure and validating, shaped like `resolveTheme()`. `applyLayout()` publishes the result as `prc.securityHeaders` and sends it through `emitSecurityHeaders()`.
+`PendingLogins`, `DeviceVerification`, `LoginTheme` and `SecurityHeaders` are singletons that never call `LoginService`, so no two singletons need each other. Only `LoginService` injects `PendingLogins`, `LoginTheme` and `SecurityHeaders`; handlers, views and host code go through `LoginService`'s methods, which stay the hard-rule-4 homes. `LoginTheme` and `SecurityHeaders` decide and render nothing: `layouts/Main.cfm` prints what they return. A configuration problem seen on every request is logged through `warnOnce()` from `udf/warnOnce.cfm`, which each model includes: it keeps a memo per model and logs under that model's LogBox category.
+
+## Security headers: `SecurityHeaders.cfc`
+
+Validating, shaped like the theme. `LoginService.resolveSecurityHeaders()` delegates to `SecurityHeaders.resolve()`. `applyLayout()` publishes the result as `prc.securityHeaders` and sends it through `SecurityHeaders.emit()`.
 
 - Emit from `applyLayout()`, never from a view. A host can replace the layout. `applyLayout()` runs from `BaseHandler.aroundHandler` before the action, and `Errors` extends `BaseHandler`, so the 403 and 404 pages get the headers too.
 - Call `event.setHTTPHeader( name = ..., value = ... )` with named arguments. It replaces an existing header (`cfheader` appends), and a positional call sets a status code instead.
 - `securityHeaders.contentSecurityPolicy` defaults to `""`. A policy covers the whole page and depends on the host's verifier, so it is the host's.
 
-## Theme: `resolveTheme( styling, providerTheme )`
+## Theme: `LoginTheme.cfc`
 
-The only place that validates `theme` and `palette` and shapes `prc.theme`. Its keys are listed in the method's javadoc. `applyLayout()` calls it once per request, after `fetchProviderTheme()`.
+The only place that validates `theme` and `palette` and shapes `prc.theme`. `LoginService.resolveTheme()`, `fetchProviderTheme()`, `mergeProviderTheme()`, `getPaletteNames()` and `getBootScriptHash()` delegate here. The keys are listed in `LoginTheme.resolveTheme()`'s javadoc. `applyLayout()` calls `LoginTheme.forRequest()` once per request, which adds `bootScriptUrl` and `version`.
 
 - Deprecated values map to current ones and log once through `warnOnce()`. Theme settings resolve on every request, so a plain `logger.warn` would flood the log.
 - `palette` is checked against the built Vite manifest (`getPaletteNames()`), not a hard-coded list, so a kit upgrade cannot turn a setting into `EntryNotFound`. `violet` is the kit default and has no file.
@@ -67,7 +71,7 @@ Theme provider (`settings.themeProvider`, `ILoginThemeProvider`):
 
 ## `applyLayout( event, prc )` is a public seam
 
-Other modules call it to render their own events under the login layout (recipe in `docs/configuration.md`). Keep its signature stable. It sets the layout, resolves the theme, publishes `prc.settings`, `prc.theme` and `prc.securityHeaders`, sends the headers, and params `prc.scripts` and `prc.styles`.
+Other modules call it to render their own events under the login layout (recipe in `docs/configuration.md`). Keep its signature stable, and keep it in `LoginService`: it wires `LoginTheme` and `SecurityHeaders` together. It sets the layout, resolves the theme, publishes `prc.settings`, `prc.theme` and `prc.securityHeaders`, sends the headers, and params `prc.scripts` and `prc.styles`.
 
 ## Two-factor internals
 

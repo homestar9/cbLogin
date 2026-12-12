@@ -46,11 +46,13 @@ interfaces/                 ILoginUser, ILoginAuditService, IHumanVerifier, ILog
 models/LoginService.cfc     the orchestrator; every handler delegates here
 models/DeviceVerification.cfc  device verification: known-device cookie, codes, the IDeviceStore, send cap
 models/PendingLogins.cfc    session state between first step and login: pending login, set-up step, device code, SSO, passkey challenges
+models/LoginTheme.cfc       styling.* and the theme provider -> prc.theme (colour mode, palette, accent, prefix)
+models/SecurityHeaders.cfc  securityHeaders.* -> validated response headers, and sending them
 models/AccentPalette.cfc    styling.accent -> the kit's accent ramp
 models/testing/             mock verifier, theme, two-factor, passkey and SSO providers, device store (specs only)
 views/                      one folder per handler, one file per action, plus emails/ and shared/
 layouts/Main.cfm            the layout for every login page; prints prc.theme, decides nothing
-udf/                        parseRelocation and other helpers
+udf/                        parseRelocation, warnOnce (included by the models) and other helpers
 includes/                   BUILT output (assets, vite-manifest.json, purge/) and boot/mode-boot.js
 resources/                  Vite sources: scss/, js/, build/; kits/ is generated and gitignored
 test-harness/               a full ColdBox app that exists only to exercise the module
@@ -63,7 +65,7 @@ Each directory file holds the rules for that directory. Claude Code loads one wh
 
 | Before you touch | Read |
 | --- | --- |
-| `models/` (redirect targets, email links, security headers, client IP, theme resolution, two-factor, pending state) | `models/AGENTS.md` |
+| `models/` (redirect targets, email links, security headers, client IP, theme resolution, two-factor, pending state, leaf models) | `models/AGENTS.md` |
 | `handlers/`, `interceptors/`, `config/Router.cfc` (verbs, announcements, throttling, the code page) | `handlers/AGENTS.md` |
 | `views/` (kit markup, the `p` prefix, overrides, view keys) | `views/AGENTS.md` |
 | `layouts/` (what the layout may do, head order) | `layouts/AGENTS.md` |
