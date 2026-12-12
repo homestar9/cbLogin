@@ -37,7 +37,9 @@ interface {
      * getMethods
      *
      * Returns the methods this user can use right now, best first. An empty
-     * array means the user has no 2FA and logs in as before.
+     * array means the user has no 2FA and logs in as before, unless required
+     * set-up at login is on and `ITwoFactorEnrolment.requiresEnrolment()`
+     * says this user must set up a method first.
      *
      * Each method is a struct:
      *

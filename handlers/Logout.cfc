@@ -12,7 +12,8 @@ component
     /**
      * index
      *
-     * Logs out the current user, announces `onLogOut`, and redirects to
+     * Logs out the current user, announces `onLogOut`, clears any pending
+     * two-factor or single sign-on login, and redirects to
      * `settings.relocate.onLogout`.
      *
      * @event The current request context.
@@ -37,7 +38,13 @@ component
             } );
 
         }
-        
+
+        // Also when nobody is logged in: a login still waiting on a code, a set-up
+        // page or an identity provider ends here. The set-up page's "Cancel" is a
+        // logout form, so a shared computer is not left holding a half-finished login.
+        loginService.clearPendingTwoFactor();
+        loginService.clearPendingSso();
+
         relocate( argumentCollection = parseRelocation( settings.relocate.onLogout ) );
     }
 

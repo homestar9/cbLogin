@@ -172,7 +172,7 @@ component
                     username = rc.username,
                     success  = true,
                     event    = event.getCurrentEvent(),
-                    message  = "Password accepted, two-factor code required"
+                    message  = "Password accepted, two-factor #twoFactorStep()# required"
                 );
 
                 // Built the same way the views build module links (see main/_form.cfm).

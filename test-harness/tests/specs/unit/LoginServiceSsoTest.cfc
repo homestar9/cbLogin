@@ -240,6 +240,8 @@ component extends="tests.resources.BaseUnitSpec" {
                     user.$( "canAuthenticate", true );
                     user.$( "getId", "7" );
                     model.$( "hasTwoFactorProvider", true );
+                    // The harness turns required set-up at login on; these specs are about codes.
+                    model.$( "hasTwoFactorEnrolment", false );
                     model.$( "getTwoFactorMethods", [ { "id" : "totp", "label" : "App", "prompt" : "", "delivered" : false, "numeric" : true } ] );
                 } );
 

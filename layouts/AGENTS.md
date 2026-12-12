@@ -5,6 +5,7 @@ Extends the root [AGENTS.md](../AGENTS.md). `Main.cfm` prints what `prc.theme` s
 - Send no response headers from here. Hosts replace this file (`layoutParentLookup`, `settings.views.layout`), and headers set here would vanish with it. `applyLayout()` sends them.
 - Scope every `mixr()` call to `moduleName = "cblogin"`. Other modules borrow this layout through `applyLayout()`, and there a bare `mixr()` reads the wrong module's manifest.
 - Use mixr's URLs as returned; mixr already prepends the module root. `prc.root` is only for module-relative view includes. `event.getModuleRoot( "cblogin" )` pins those includes and the boot script URL for borrowed layouts.
+- `prc.scripts` entries are a Vite entry key (resolved through mixr), a raw URL or `/` path (classic script), or a struct `{ src, type: "module" }` for another module's ES bundle. Keep all three working: hosts that borrow the layout rely on them.
 - Load `includes/boot/mode-boot.js` as a classic, blocking `<script src>` before every stylesheet. Keep it out of inline script and out of Vite (Vite modules are deferred, so the page would flash the wrong mode).
 - Add no third-party URL (root "Hard rules").
 - The only inline markup a host's CSP must allow is `<style data-login-accent>`, and only when `styling.accent` is set. Keep it that way, and keep `docs/configuration.md` ("Response security headers") in step with this file.

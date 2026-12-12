@@ -105,8 +105,14 @@
                 },
                 // Only twofactor@domain.com is enrolled in the mock, so the other
                 // harness users still log in with a password alone.
+                // Required set-up at login is on, with the harness set-up page
+                // (handlers/Enrol.cfc). The mock requires it of nobody until a spec, or
+                // the /main/browserEnrolUser endpoint, names a user in mustEnrolUsernames.
                 twoFactor = {
-                    provider = "MockTwoFactorProvider@cblogin"
+                    provider  = "MockTwoFactorProvider@cblogin",
+                    enrolment = {
+                        event = "enrol.index"
+                    }
                 },
                 // The real cbpasskeys adapter (models/CbPasskeysProvider.cfc), so the
                 // harness behaves like a host. PasskeysTest switches to

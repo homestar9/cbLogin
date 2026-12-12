@@ -46,4 +46,30 @@ component{
         return event.renderData( type = "json", data = { "emailAddress" : email, "key" : key } );
     }
 
+    /**
+     * Makes enrol@domain.com a user who must set up 2FA at login, for the browser
+     * specs (test-harness/browser/). Resets MockTwoFactorProvider@cblogin first, so
+     * the user starts without 2FA on every run. Harness only: answers loopback
+     * requests and nothing else. Pass clear=1 to put the mock back to its defaults.
+     *
+     * @event The request context.
+     * @rc The request collection; reads `clear`.
+     * @prc The private request collection.
+     */
+    function browserEnrolUser( event, rc, prc ) {
+        if ( !listFindNoCase( "127.0.0.1,0:0:0:0:0:0:0:1,::1", cgi.remote_addr ) ) {
+            event.setHTTPHeader( statusCode = 403, statusText = "Forbidden" );
+            return "loopback only";
+        }
+
+        var email    = "enrol@domain.com";
+        var provider = getInstance( "MockTwoFactorProvider@cblogin" ).reset();
+
+        if ( !event.getValue( "clear", false ) ) {
+            provider.setMustEnrolUsernames( [ email ] );
+        }
+
+        return event.renderData( type = "json", data = { "username" : email, "mustEnrol" : provider.getMustEnrolUsernames() } );
+    }
+
 }
