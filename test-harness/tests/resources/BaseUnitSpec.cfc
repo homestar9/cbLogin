@@ -79,6 +79,30 @@ component extends="coldbox.system.testing.BaseTestCase" appMapping="/" {
     }
 
 
+    /**
+     * usePendingLogins
+     *
+     * Gives a LoginService under test its own PendingLogins over the given
+     * storage, and returns it so a spec can move the clock or swap the
+     * storage later. Stubbing and injecting in one call means no spec can
+     * forget one half and write to the test runner's real session.
+     *
+     * @model   The LoginService mock.
+     * @storage A stand-in for SessionStorage@cbauth (a MemoryStorage or a stub).
+     * @now     Epoch seconds the clock returns; "" keeps the real clock.
+     */
+    any function usePendingLogins( required any model, required any storage, any now = "" ) {
+        var pendingLogins = createMock( "cblogin.models.PendingLogins" );
+        getWireBox().autowire( pendingLogins );
+        pendingLogins.$( "getStorage", arguments.storage );
+        if ( isNumeric( arguments.now ) ) {
+            pendingLogins.$( "epochSeconds", arguments.now );
+        }
+        arguments.model.$property( propertyName = "pendingLogins", mock = pendingLogins );
+        return pendingLogins;
+    }
+
+
     // shortcut to populate the model with a memento
     function populate() {
         return getInstance( "Wirebox" ).getInstance( "Population@cbDelegates" ).populate( argumentCollection = arguments );

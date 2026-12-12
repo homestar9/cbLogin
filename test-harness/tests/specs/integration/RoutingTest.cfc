@@ -36,6 +36,13 @@ component extends="tests.resources.BaseIntegrationSpec" appMapping="root" {
                 expect( event.valueExists( "enrolmentId" ) ).toBeFalse();
             } );
 
+            it( "does not translate extra device page path segments into rc values", function() {
+                var event = get( route = "/login/device/code/123456/" );
+
+                expect( event.getStatusCode() ).toBe( "404" );
+                expect( event.valueExists( "code" ) ).toBeFalse();
+            } );
+
         } );
 
     }

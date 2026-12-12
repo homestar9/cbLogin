@@ -7,6 +7,130 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-12
+
+### Added
+
+- **Device verification (LOGIN-12).** Set `deviceVerification.enabled = true`
+  and name an `IDeviceStore` in `deviceVerification.store`. After a correct
+  password, a user with no two-factor methods who signs in from a browser they
+  have not used before is emailed a 6-digit code at `/login/device/`. The right
+  code logs them in and sets a `HttpOnly; Secure; SameSite=Lax` known-device
+  cookie for `rememberDays` (365), so the next sign-in from that browser needs
+  the password only. Codes last `codeMinutes` (10), work once, allow five wrong
+  tries, and are capped at `maxCodesPerHour` (5) per user through the store.
+  Remember-me, passkeys and single sign-on are never asked. If the code email
+  cannot be sent, the user is let in and an error is logged. A password reset
+  revokes every known device; hosts call the new
+  `LoginService.revokeKnownDevices( user )` from their own password-change
+  screens. New interface `cblogin.interfaces.IDeviceStore` with
+  `IDeviceStoreComplianceTest`, new interception point `onDeviceVerified`
+  (`{ user, deviceId, ip }`), new view keys `views.deviceChecksIndex` and
+  `views.emailDeviceCode`, and a missing store throws
+  `login.MissingDeviceStore` on the first login request. It is a device check,
+  not two-factor login, and is never called two-factor. See "Device
+  verification" in `docs/configuration.md`.
+
+### Changed
+
+- **Pending login state has one home (LOGIN-10).** The pending login, the
+  built-in set-up step, the device code, the single sign-on round trip and the
+  open passkey challenges moved out of `LoginService` into a new internal model,
+  `PendingLogins`. Nothing changes for hosts: every `LoginService` method keeps
+  its name and behavior. The new `LoginService.clearPendingState()` ends the
+  pending login and any single sign-on round trip in one call; the logout page
+  and every finished login use it. Open passkey challenges are kept, as before.
+
+- **Theme and security-header code has its own home (LOGIN-15).** The theme
+  (colour mode, palette, accent, prefix and the theme provider) moved into a new
+  internal model, `LoginTheme`, and the response security headers into
+  `SecurityHeaders`. Every `LoginService` method keeps its name and behavior,
+  including `applyLayout()`, `resolveTheme()`, `mergeProviderTheme()` and
+  `resolveSecurityHeaders()`. One visible difference: their log lines now use
+  those models' LogBox categories (`cblogin.models.LoginTheme` and
+  `cblogin.models.SecurityHeaders`). If you filter LogBox on the `LoginService`
+  category to see theme or header warnings, add these two.
+
+- **Breaking: the password is checked once (LOGIN-13).** The module now checks
+  the password itself, once, through your user service's
+  `isValidCredentials()`. It no longer calls the `authenticate()` of the
+  service named in `authenticationService`. If you replaced that service and
+  put work in its `authenticate()` (lockout counting, rehashing), move it to
+  `isValidCredentials()` or a `postAuthentication` listener. Before, the
+  password was checked twice on every sign-in while a two-factor provider was
+  set or device verification was on.
+- The module announces cbAuth's `preAuthentication`, `onInvalidCredentials`
+  and `postAuthentication` itself, with cbAuth's data. A user who owes a
+  two-factor or device code now gets `preAuthentication` and
+  `postAuthentication` when the password is posted (before: neither). A user
+  refused by `canAuthenticate()` now gets `postAuthentication` but is never
+  logged in, so `preLogin`, `postLogin`, `preLogout` and `postLogout` no longer
+  fire for them. See "cbAuth events" in `docs/configuration.md`.
+- Every login now ends in `LoginService.completeLogin()`, including a plain
+  password and remember-me recall. A password login therefore also ends a
+  half-finished single sign-on.
+- `LoginService.authenticate()` takes an optional third argument,
+  `context`, with `rememberMe` and `target`. `LoginService.updatePendingTwoFactor()`
+  now changes only `methodId` and `sendFailed`.
+
+### Fixed
+
+- **A bad security-header setting is logged once (LOGIN-15).** An unknown
+  `securityHeaders.frameOptions` or `referrerPolicy`, or a
+  `contentSecurityPolicy` with a line break, was logged on every page view.
+  It is now logged once per value until the next reinit. The headers that are
+  sent do not change.
+- The `mailService` setting is now honored. The module used
+  `mailService@cbmailservices` whatever the setting said.
+- The password-changed email encodes the user's display name.
+
+### Security
+
+- **New session id at login (LOGIN-14).** Every login, and every correct
+  password that still owes a second step, gives the session a new id through
+  `sessionRotate()`, so a session id planted before sign-in (session fixation)
+  is left with an empty session. A rotation that fails is logged and never
+  blocks a login. Adobe does not rotate J2EE (`jsessionid`) sessions; the
+  module logs one error when the id does not change. New setting
+  `security.rotateSessionId` (default `true`) for hosts that write their own
+  session cookies. See "Session ids at login" in `docs/configuration.md`.
+
+
+### Upgrading from 4.x
+
+Most hosts need no code change. Check these four things before you deploy.
+
+1. **Move work out of `authenticate()`.** The module no longer calls the
+   `authenticate()` of the service named in `authenticationService`; it checks
+   the password once through your user service's `isValidCredentials()`. If you
+   replaced the authentication service and put work in its `authenticate()`
+   (lockout counting, password rehashing, logging), move that work to
+   `isValidCredentials()` or to a `postAuthentication` listener. Nothing fails
+   if you skip this: the work just stops running.
+2. **Review your cbAuth event listeners.** A user who still owes a two-factor
+   or device code now gets `preAuthentication` and `postAuthentication` when
+   the password is posted, before they are logged in. `postAuthentication`
+   means "the password was right", not "logged in": listen to `postLogin` for
+   that. A user refused by `canAuthenticate()` no longer triggers `preLogin`,
+   `postLogin`, `preLogout` or `postLogout`. See "cbAuth events" in
+   `docs/configuration.md`.
+3. **Check your session events.** Every login now gives the session a new id.
+   On Lucee and BoxLang that runs your `onSessionEnd()` for the old session at
+   each login, and BoxLang also runs `onSessionStart()` for the new one. Make
+   sure those handlers do not log the user out or clear data the login needs.
+   On Adobe with J2EE sessions (`jsessionid`) the id cannot change, and the
+   module logs one error at the first login: switch to ColdFusion sessions, or
+   set `security.rotateSessionId = false` if you rotate the id yourself. See
+   "Session ids at login" in `docs/configuration.md`.
+4. **Update LogBox filters, if you have any.** Theme and security-header
+   warnings now log under `cblogin.models.LoginTheme` and
+   `cblogin.models.SecurityHeaders` instead of `cblogin.models.LoginService`.
+
+If you call `LoginService.updatePendingTwoFactor()` yourself, it now changes
+only `methodId` and `sendFailed`. Device verification is new and off by
+default; turn it on when you are ready (see "Device verification" in
+`docs/configuration.md`).
+
 ## [4.3.0] - 2026-12-11
 
 ### Added

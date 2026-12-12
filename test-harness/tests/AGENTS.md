@@ -11,7 +11,7 @@ This module uses three layers of tests:
 
 **Integration Tests** (`tests/specs/integration/`) — Extend `tests.resources.BaseIntegrationSpec`. Full ColdBox request cycle via `execute()` / `request()` / `post()` / `get()`. Form/cookie/session-based auth (this is a login UI module, not a REST API). Login in tests is performed by submitting the actual form: `post( route = "/login/", params = { username, password } )`. Wrapped in transactions.
 
-**Interface Compliance Specs** (`tests/specs/unit/interfaces/`) — Extend `BaseUnitSpec`. Verify that an implementation satisfies one of the module's published interfaces (`ILoginUser`, cbAuth's `IUserService` or cbSecurity's equivalent, `IHumanVerifier`, `ILoginAuditService`, `ILoginThemeProvider`, `ITwoFactorProvider`, `ITwoFactorEnrolment`, `ITwoFactorEnrolmentSteps`, `IPasskeyProvider`, `ISsoProvider`). The harness's own implementations run against these specs; host applications can copy them and point at their own implementations to verify compliance with the module's expected contract.
+**Interface Compliance Specs** (`tests/specs/unit/interfaces/`) — Extend `BaseUnitSpec`. Verify that an implementation satisfies one of the module's published interfaces (`ILoginUser`, cbAuth's `IUserService` or cbSecurity's equivalent, `IHumanVerifier`, `ILoginAuditService`, `ILoginThemeProvider`, `ITwoFactorProvider`, `ITwoFactorEnrolment`, `ITwoFactorEnrolmentSteps`, `IPasskeyProvider`, `ISsoProvider`, `IDeviceStore`). The harness's own implementations run against these specs; host applications can copy them and point at their own implementations to verify compliance with the module's expected contract.
 
 ## Test Fixtures
 
@@ -90,6 +90,10 @@ beforeEach( function( currentSpec ) {
 } );
 ```
 
+### Pending state in `LoginService` specs
+
+Wire it with `usePendingLogins( model, storage, now )` from `BaseUnitSpec`. It gives the model its own `PendingLogins` over your storage stand-in and returns it, so a spec can move the clock (`pendingLogins.$( "epochSeconds", n )`) or swap the storage mid-spec. Never stub `epochSeconds` on `LoginService`: it has no clock of its own, and MockBox stubs a missing method without an error.
+
 ### Stubbing Collaborators
 
 When a unit calls into a collaborator interface (e.g., `ILoginAuditService`, `IHumanVerifier`, cbsecurity's `IUserService`), use a plain `createStub()` and mock just the methods the spec exercises:
@@ -125,7 +129,7 @@ Integration tests exercise the full request lifecycle of the login module's hand
 
 ### Header specs assert shape, not values
 
-The harness's cbsecurity replaces the module's `X-Frame-Options` and `Referrer-Policy` on the wire. Integration specs in `MainTest` therefore assert the shape of the response (one header per name, no CSP). The module's own values are pinned by unit specs on `resolveSecurityHeaders()`.
+The harness's cbsecurity replaces the module's `X-Frame-Options` and `Referrer-Policy` on the wire. Integration specs in `MainTest` therefore assert the shape of the response (one header per name, no CSP). The module's own values are pinned by `SecurityHeadersTest` (`SecurityHeaders.resolve()`), and their sending by the `applyLayout` specs in `LoginServiceTest`.
 
 ### Specs that must keep their inputs
 

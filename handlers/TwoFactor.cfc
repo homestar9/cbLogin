@@ -306,6 +306,13 @@ component
             return false;
         }
 
+        // A device check, not two-factor: it has its own page and no provider. Asking
+        // the provider here would log a false error and end the sign-in.
+        if ( loginService.getTwoFactorStage( pending ) == "device" ) {
+            relocateToDeviceCheck( prc );
+            return false;
+        }
+
         var user = loginService.getPendingTwoFactorUser( pending );
 
         if ( !user.isLoaded() ) {

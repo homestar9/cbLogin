@@ -50,7 +50,7 @@ component extends="tests.resources.BaseUnitSpec" {
             } );
 
             it( "preserves top-level default structs the host never touched", function() {
-                // views is an 11-key default struct with no host override -> must be intact.
+                // views is a default struct with no host override -> must be intact.
                 expect( settings.views ).toHaveKey( "layout" );
                 expect( settings.views ).toHaveKey( "mainForm" );
                 expect( settings.views ).toHaveKey( "emailReset" );
@@ -71,6 +71,19 @@ component extends="tests.resources.BaseUnitSpec" {
                 expect( settings.alreadyLoggedIn.continueLabel ).toBe( "Continue" );
                 expect( settings.alreadyLoggedIn.continueTarget ).toBe( "" );
                 expect( settings.alreadyLoggedIn.message ).toBe( "" );
+            } );
+
+            it( "ships the device verification defaults, with the host's partial override merged in", function() {
+                // The harness sets only enabled and store; the rest is backfilled.
+                expect( settings.deviceVerification.enabled ).toBeFalse();
+                expect( settings.deviceVerification.store ).toBe( "MockDeviceStore@cblogin" );
+                expect( settings.deviceVerification.rememberDays ).toBe( 365 );
+                expect( settings.deviceVerification.cookieName ).toBe( "cblogin_device" );
+                expect( settings.deviceVerification.codeMinutes ).toBe( 10 );
+                expect( settings.deviceVerification.maxCodesPerHour ).toBe( 5 );
+                expect( settings.deviceVerification.emailSubject ).toBe( "Your sign-in code" );
+                expect( settings.views.deviceChecksIndex ).toBe( "devicechecks/index" );
+                expect( settings.views.emailDeviceCode ).toBe( "emails/deviceCode" );
             } );
 
             it( "ships the 3.0 theming defaults", function() {

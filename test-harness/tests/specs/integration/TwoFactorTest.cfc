@@ -841,14 +841,16 @@ component extends="tests.resources.BaseIntegrationSpec" appMapping="root" {
                     submitPassword();
                     var before = service.getPendingTwoFactor();
 
-                    service.updatePendingTwoFactor( { stage : "enrol", userId : 9, expiresAt : 1, enrolmentId : "x", target : "/changed/" } );
+                    service.updatePendingTwoFactor( { stage : "enrol", userId : 9, expiresAt : 1, enrolmentId : "x", target : "/changed/", methodId : "changed" } );
 
                     var after = service.getPendingTwoFactor();
                     expect( service.getTwoFactorStage( after ) ).toBe( "code" );
                     expect( after.userId ).toBe( variables.TWO_FACTOR_USER.id );
                     expect( after.expiresAt ).toBe( before.expiresAt );
                     expect( after ).notToHaveKey( "enrolmentId" );
-                    expect( after.target ).toBe( "/changed/", "allowed keys still change" );
+                    // The target is set once, when the password is accepted.
+                    expect( after.target ).toBe( before.target );
+                    expect( after.methodId ).toBe( "changed", "allowed keys still change" );
                 } );
 
                 it( "is read as the code stage when the pending login has none", function() {

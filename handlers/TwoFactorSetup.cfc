@@ -356,6 +356,12 @@ component
                 return false;
             }
 
+            // A sign-in waiting on its device code belongs on that page.
+            if ( arguments.useStoredId && !pending.isEmpty() && loginService.getTwoFactorStage( pending ) == "device" ) {
+                relocateToDeviceCheck( prc );
+                return false;
+            }
+
             // Expired, logged out, or another tab started a new login. The other
             // tab's set-up is left alone.
             cbMessagebox().setMessage(

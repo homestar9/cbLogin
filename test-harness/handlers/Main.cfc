@@ -81,4 +81,41 @@ component{
         return event.renderData( type = "json", data = { "username" : email, "mustEnrol" : provider.getMustEnrolUsernames() } );
     }
 
+    /**
+     * Switches device verification on for the browser specs and DeviceChecksTest's
+     * over-the-wire spec, with the in-memory store (emptied) and the capturing mailer
+     * (emptied), so the specs can read the code a user would get. Harness only:
+     * answers loopback requests and nothing else.
+     *
+     * Pass code=1 to read the newest emailed code instead (the feature stays as it is).
+     * Pass clear=1 to switch the feature off and put the real mailer back.
+     *
+     * @event The request context.
+     * @rc The request collection; reads `code` and `clear`.
+     * @prc The private request collection.
+     */
+    function browserDeviceCheck( event, rc, prc ) {
+        if ( !listFindNoCase( "127.0.0.1,0:0:0:0:0:0:0:1,::1", cgi.remote_addr ) ) {
+            event.setHTTPHeader( statusCode = 403, statusText = "Forbidden" );
+            return "loopback only";
+        }
+
+        var settings = getInstance( "coldbox:moduleSettings:cblogin" );
+        var mailer   = getInstance( "CapturingMailService" );
+
+        if ( event.getValue( "code", false ) ) {
+            return event.renderData( type = "json", data = { "code" : mailer.getLastCode() } );
+        }
+
+        var clear = event.getValue( "clear", false ) ? true : false;
+
+        getInstance( "MockDeviceStore@cblogin" ).reset();
+        mailer.reset();
+        settings.deviceVerification.enabled = !clear;
+        settings.deviceVerification.store   = "MockDeviceStore@cblogin";
+        settings.mailService                = clear ? "mailService@cbmailservices" : "CapturingMailService";
+
+        return event.renderData( type = "json", data = { "enabled" : !clear, "username" : "user@domain.com" } );
+    }
+
 }

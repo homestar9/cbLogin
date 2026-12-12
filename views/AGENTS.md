@@ -18,7 +18,7 @@ Every view starts with `<cfset p = prc.theme.prefix>` (or `p = prc.theme.prefix`
 ## Overrides a host can make
 
 - Shadow a view at `views/modules/cblogin/<folder>/<file>.cfm` in the host app (`viewParentLookup`). The plain `views/<path>` location only wins when the module ships no such view, which it always does here. `test-harness/views/modules/cblogin/errors/onMissingPage.cfm` is the demo, asserted by `ViewOverrideTest`. Renaming or moving a view is a breaking change.
-- Remap through `settings.views.<key>`. Keys mirror handler plus action: `layout`, `mainIndex`, `mainForm`, `mainAlready`, `resetIndex`, `resetForm`, `updateIndex`, `twoFactorIndex`, `twoFactorSetupIndex`, `mainPasskey`, `mainSso`, `errorsOnBlockedRequest`, `errorsOnMissingPage`, `emailReset`, `emailUpdated`. An unknown key throws `login.UnknownViewConfigKey`. `LoginService` reads the two email keys directly.
+- Remap through `settings.views.<key>`. Keys mirror handler plus action: `layout`, `mainIndex`, `mainForm`, `mainAlready`, `resetIndex`, `resetForm`, `updateIndex`, `twoFactorIndex`, `twoFactorSetupIndex`, `mainPasskey`, `mainSso`, `deviceChecksIndex`, `errorsOnBlockedRequest`, `errorsOnMissingPage`, `emailReset`, `emailUpdated`, `emailDeviceCode`. An unknown key throws `login.UnknownViewConfigKey`. `LoginService` reads the three email keys directly.
 
 A new view gets folder and file names that mirror its handler and action, a key above, and a row in `docs/configuration.md` ("Remap a view").
 
@@ -32,4 +32,4 @@ Logout is POST-only, so every logout control, including the one in `main/_alread
 
 ## Emails
 
-Links in `emails/` come from `LoginService.buildEmailLink()`. Never build an absolute link in an email view (see `models/AGENTS.md`).
+Links in `emails/` come from `LoginService.buildEmailLink()`. Never build an absolute link in an email view (see `models/AGENTS.md`). `emails/deviceCode.cfm` has no link at all: anyone with the password can trigger it. Encode every value from the user in an email, as in a page.

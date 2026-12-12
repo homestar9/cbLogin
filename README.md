@@ -603,6 +603,8 @@ Check the following:
 | `/login/two-factor/setup/` | The built-in two-factor set-up page (only when `twoFactor.enrolment.enabled` is on and `twoFactor.enrolment.event` is empty) | GET |
 | `/login/two-factor/setup/start/`, `/confirm/`, `/resend/` | Start setting up a method, confirm its code, send a new code | POST only |
 | `/login/two-factor/finish/` | Finish a login after required two-factor set-up | POST only |
+| `/login/device/` | Enter the code emailed for a new browser (only when `deviceVerification.enabled` is on) | POST |
+| `/login/device/send/` | Send a new device code | POST only |
 | `/login/passkey/options/` | Get a passkey challenge (only when a provider is configured) | POST only |
 | `/login/passkey/` | Sign in with a passkey | POST only |
 | `/login/sso/start/` | Leave for an identity provider (only when a provider is configured) | POST only |
@@ -767,6 +769,30 @@ Your provider must lock a user out after repeated wrong codes and limit how many
 codes it sends. See
 [Two-factor authentication](docs/configuration.md#two-factor-authentication)
 for the full contract and a starting example.
+
+### Ask for a code on new browsers
+
+Device verification protects users who never turn on 2FA. When one of them
+signs in with the right password from a browser they have not used before, the
+module emails them a 6-digit code and remembers the browser once they enter it.
+Your application supplies a store for the known browsers:
+
+```cfc
+"cblogin": {
+    "deviceVerification": {
+        "enabled": true,
+        "store": "DeviceStore@myapp"
+    }
+}
+```
+
+The store implements `cblogin.interfaces.IDeviceStore`. Users with 2FA,
+remember-me, passkeys and single sign-on are never asked. If the code email
+cannot be sent, the user is let in and an error is logged. A password reset
+forgets every known browser of that user; call
+`LoginService.revokeKnownDevices( user )` from your own password-change screen
+too. See [Device verification](docs/configuration.md#device-verification) for
+the store's table, the limits and how it behaves.
 
 ### Add passkey sign-in
 

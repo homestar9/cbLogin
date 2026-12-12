@@ -45,54 +45,108 @@ component extends="tests.resources.BaseUnitSpec" {
                 variables.model.$( "getRemember", variables.mockRemember );
                 variables.model.$( "getUserService", variables.mockUserSvc );
                 variables.model.$( "getIpAddress", "10.0.0.7" );
+
+                // sessionRotate() would rotate the test runner's own session. The rotation
+                // itself is covered by the "rotateSessionId()" specs and over the wire in MainTest.
+                variables.model.$( "rotateSessionId" );
+                // cbAuth's authentication events, announced by authenticate().
+                variables.mockInterceptors = createStub();
+                variables.mockInterceptors.$( "announce" );
+                variables.model.$property( "interceptorService", "variables", variables.mockInterceptors );
             } );
 
             describe( "authenticate()", function() {
 
-                // The harness configures a two-factor provider. These specs pin the
-                // path every host without one takes, which must stay exactly as it was.
+                // The path every host without a second step takes. The harness configures
+                // a two-factor provider, so it is switched off here.
                 beforeEach( function( currentSpec ) {
                     model.$( "hasTwoFactorProvider", false );
+
+                    variables.mockStorage = createStub();
+                    mockStorage.$( "set", mockStorage );
+                    mockStorage.$( "delete", true );
+                    variables.pendingLogins = usePendingLogins( model, mockStorage );
+
+                    variables.user = createStub();
+                    user.$( "canAuthenticate", true );
+                    user.$( "getId", 42 );
+
+                    mockUserSvc.$( "isValidCredentials", true );
+                    mockUserSvc.$( "retrieveUserByUsername", user );
+
+                    // Registered so a call count of zero reads 0, not -1.
+                    mockAuth.$( "authenticate" );
+                    mockAuth.$( "login" );
+                    mockAuth.$( "logout" );
+                    model.$( "rememberMe" );
                 } );
 
-                it( "delegates valid credentials to cbAuth and honors canAuthenticate=true", function() {
-                    var user = createStub();
-                    user.$( "canAuthenticate", true );
+                it( "checks the password ONCE and never calls the authentication service's authenticate()", function() {
+                    model.authenticate( "admin@domain.com", "adminPassword" );
 
-                    mockAuth.$( "authenticate" );
-                    mockAuth.$( "getUser", user );
-                    mockAuth.$( "logout" );
+                    expect( mockUserSvc.$count( "isValidCredentials" ) ).toBe( 1 );
+                    expect( mockAuth.$count( "authenticate" ) ).toBe( 0 );
+                    expect( mockAuth.$once( "login" ) ).toBeTrue();
+                    expect( mockAuth.$callLog().login[ 1 ][ 1 ] ).toBe( user );
+                } );
 
-                    expect( function() {
-                        model.authenticate( "admin@domain.com", "adminPassword" );
-                    } ).notToThrow();
+                it( "ends in completeLogin(), which rotates the session id before login()", function() {
+                    model.authenticate( "admin@domain.com", "adminPassword" );
 
-                    expect( mockAuth.$once( "authenticate" ) ).toBeTrue();
+                    expect( model.$once( "rotateSessionId" ) ).toBeTrue();
                     expect( mockAuth.$count( "logout" ) ).toBe( 0, "should not log out on success" );
                 } );
 
-                it( "throws notAuthenticatable and rolls back when canAuthenticate=false", function() {
-                    var user = createStub();
-                    user.$( "canAuthenticate", false );
+                it( "announces cbAuth's events with cbAuth's data on a right password", function() {
+                    model.authenticate( "admin@domain.com", "adminPassword" );
 
-                    mockAuth.$( "authenticate" );
-                    mockAuth.$( "getUser", user );
-                    mockAuth.$( "logout" );
+                    var calls = mockInterceptors.$callLog().announce;
+                    expect( calls.map( function( call ) { return call[ 1 ]; } ) )
+                        .toBe( [ "preAuthentication", "postAuthentication" ] );
+
+                    expect( calls[ 1 ][ 2 ] ).toBe( { "username" : "admin@domain.com", "password" : "adminPassword" } );
+
+                    var post = calls[ 2 ][ 2 ];
+                    expect( post.keyList().listSort( "textnocase" ) ).toBe( "password,requestStorage,sessionStorage,user,username" );
+                    expect( post.user ).toBe( user );
+                    expect( post.username ).toBe( "admin@domain.com" );
+                } );
+
+                it( "announces onInvalidCredentials and throws InvalidCredentials on a wrong password", function() {
+                    mockUserSvc.$( "isValidCredentials", false );
+
+                    expect( function() {
+                        model.authenticate( "admin@domain.com", "wrong" );
+                    } ).toThrow( type = "invalidCredentials" );
+
+                    var calls = mockInterceptors.$callLog().announce;
+                    expect( calls.map( function( call ) { return call[ 1 ]; } ) )
+                        .toBe( [ "preAuthentication", "onInvalidCredentials" ] );
+                    expect( calls[ 2 ][ 2 ] ).toBe( { "username" : "admin@domain.com", "password" : "wrong" } );
+
+                    expect( mockUserSvc.$count( "isValidCredentials" ) ).toBe( 1 );
+                    expect( mockAuth.$count( "login" ) ).toBe( 0 );
+                    expect( model.$count( "rotateSessionId" ) ).toBe( 0, "a wrong password must not rotate the session" );
+                } );
+
+                it( "throws notAuthenticatable BEFORE anyone is logged in when canAuthenticate=false", function() {
+                    user.$( "canAuthenticate", false );
 
                     expect( function() {
                         model.authenticate( "admin@domain.com", "adminPassword" );
                     } ).toThrow( type = "notAuthenticatable" );
 
-                    expect( mockAuth.$once( "logout" ) ).toBeTrue( "should log out the half-authenticated user" );
+                    expect( mockAuth.$count( "login" ) ).toBe( 0 );
+                    expect( mockAuth.$count( "logout" ) ).toBe( 0, "nobody was logged in, so nobody is logged out" );
+                    expect( model.$count( "rotateSessionId" ) ).toBe( 0 );
                 } );
 
-                it( "lets cbAuth's invalidCredentials bubble up untouched", function() {
-                    mockAuth.$( "authenticate" ).$args( "admin@domain.com", "wrong" )
-                        .$throws( type = "invalidCredentials", message = "bad creds" );
+                it( "saves a remember-me token only when the context asks for one", function() {
+                    model.authenticate( "admin@domain.com", "adminPassword" );
+                    expect( model.$count( "rememberMe" ) ).toBe( 0 );
 
-                    expect( function() {
-                        model.authenticate( "admin@domain.com", "wrong" );
-                    } ).toThrow( type = "invalidCredentials" );
+                    model.authenticate( "admin@domain.com", "adminPassword", { rememberMe : true } );
+                    expect( model.$once( "rememberMe" ) ).toBeTrue();
                 } );
 
             } );
@@ -109,7 +163,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     // The harness turns required set-up at login on; these specs are about codes.
                     model.$( "hasTwoFactorEnrolment", false );
                     model.$( "getTwoFactorProvider", mockProvider );
-                    model.$( "getPendingStorage", mockStorage );
+                    variables.pendingLogins = usePendingLogins( model, mockStorage );
 
                     variables.user = createStub();
                     user.$( "canAuthenticate", true );
@@ -132,9 +186,11 @@ component extends="tests.resources.BaseUnitSpec" {
                         model.authenticate( "admin@domain.com", "adminPassword" );
                     } ).toThrow( type = "twoFactorRequired" );
 
-                    // The whole point: cbAuth never ran, so no session was started.
+                    // The whole point: nobody is logged in yet.
                     expect( mockAuth.$count( "authenticate" ) ).toBe( 0 );
                     expect( mockAuth.$count( "login" ) ).toBe( 0 );
+                    // The password is checked once (LOGIN-13).
+                    expect( mockUserSvc.$count( "isValidCredentials" ) ).toBe( 1 );
 
                     var pending = mockStorage.$callLog().set[ 1 ][ 2 ];
                     expect( pending.userId ).toBe( 42 );
@@ -143,6 +199,58 @@ component extends="tests.resources.BaseUnitSpec" {
                     expect( pending ).notToHaveKey( "password" );
                     // Not a delivered method, so nothing is sent.
                     expect( mockProvider.$count( "sendCode" ) ).toBe( 0 );
+                } );
+
+                it( "rotates the session id before it stores the pending login", function() {
+                    mockProvider.$( "getMethods", [ { id: "totp" } ] );
+
+                    expect( function() {
+                        model.authenticate( "admin@domain.com", "adminPassword" );
+                    } ).toThrow( type = "twoFactorRequired" );
+
+                    // A pending login is already a privilege: the enrol stage owes no code.
+                    expect( model.$once( "rotateSessionId" ) ).toBeTrue();
+                } );
+
+                it( "clears the old pending login, THEN rotates the session id, THEN writes the new one", function() {
+                    // With cache-backed storage the old id's data is left behind, not moved.
+                    // Each callback records how many rotations had happened by then.
+                    var log = { "clears" : [], "writes" : [] };
+                    mockProvider.$( "getMethods", [ { id: "totp" } ] );
+                    mockStorage.$( "delete" ).$callback( function() { log.clears.append( model.$count( "rotateSessionId" ) ); return true; } );
+                    mockStorage.$( "set" ).$callback( function() { log.writes.append( model.$count( "rotateSessionId" ) ); return mockStorage; } );
+
+                    expect( function() {
+                        model.authenticate( "admin@domain.com", "adminPassword" );
+                    } ).toThrow( type = "twoFactorRequired" );
+
+                    expect( model.$once( "rotateSessionId" ) ).toBeTrue();
+                    expect( log.clears ).notToBeEmpty();
+                    expect( log.clears.every( function( count ) { return count == 0; } ) ).toBeTrue( "every clear must come before the rotation" );
+                    expect( log.writes ).toBe( [ 1 ], "the pending login is written after the rotation" );
+                } );
+
+                it( "keeps the context's target and remember-me choice on the pending login", function() {
+                    mockProvider.$( "getMethods", [ { id: "totp" } ] );
+
+                    expect( function() {
+                        model.authenticate( "admin@domain.com", "adminPassword", { rememberMe : true, target : "/admin/" } );
+                    } ).toThrow( type = "twoFactorRequired" );
+
+                    var pending = mockStorage.$callLog().set[ 1 ][ 2 ];
+                    expect( pending.target ).toBe( "/admin/" );
+                    expect( pending.rememberMe ).toBeTrue();
+                } );
+
+                it( "announces postAuthentication for a user who still owes a code", function() {
+                    mockProvider.$( "getMethods", [ { id: "totp" } ] );
+
+                    expect( function() {
+                        model.authenticate( "admin@domain.com", "adminPassword" );
+                    } ).toThrow( type = "twoFactorRequired" );
+
+                    expect( mockInterceptors.$callLog().announce.map( function( call ) { return call[ 1 ]; } ) )
+                        .toBe( [ "preAuthentication", "postAuthentication" ] );
                 } );
 
                 it( "tells the provider the user came in by password", function() {
@@ -177,27 +285,29 @@ component extends="tests.resources.BaseUnitSpec" {
                     expect( mockStorage.$callLog().set[ 1 ][ 2 ].sendFailed ).toBeTrue();
                 } );
 
-                it( "uses cbAuth as before for a user with no methods", function() {
+                it( "logs a user with no methods in, checking the password once", function() {
                     mockProvider.$( "getMethods", [] );
 
                     expect( function() {
                         model.authenticate( "admin@domain.com", "adminPassword" );
                     } ).notToThrow();
 
-                    expect( mockAuth.$once( "authenticate" ) ).toBeTrue();
+                    expect( mockAuth.$once( "login" ) ).toBeTrue();
+                    expect( mockAuth.$count( "authenticate" ) ).toBe( 0 );
+                    expect( mockUserSvc.$count( "isValidCredentials" ) ).toBe( 1 );
                     expect( mockStorage.$count( "set" ) ).toBe( 0 );
                 } );
 
-                it( "uses cbAuth as before for a wrong password, and never asks the provider", function() {
+                it( "never asks the provider about a wrong password, and checks it once", function() {
                     mockUserSvc.$( "isValidCredentials", false );
                     mockProvider.$( "getMethods", [ { id: "totp" } ] );
-                    mockAuth.$( "authenticate" ).$throws( type = "invalidCredentials", message = "bad creds" );
 
                     expect( function() {
                         model.authenticate( "admin@domain.com", "wrong" );
                     } ).toThrow( type = "invalidCredentials" );
 
                     expect( mockProvider.$count( "getMethods" ) ).toBe( 0 );
+                    expect( mockUserSvc.$count( "isValidCredentials" ) ).toBe( 1 );
                 } );
 
                 it( "never challenges a user that canAuthenticate() denies", function() {
@@ -211,6 +321,7 @@ component extends="tests.resources.BaseUnitSpec" {
 
                     expect( mockProvider.$count( "getMethods" ) ).toBe( 0 );
                     expect( mockProvider.$count( "sendCode" ) ).toBe( 0 );
+                    expect( mockAuth.$count( "login" ) ).toBe( 0 );
                 } );
 
                 it( "FAILS CLOSED when the provider throws", function() {
@@ -220,7 +331,7 @@ component extends="tests.resources.BaseUnitSpec" {
                         model.authenticate( "admin@domain.com", "adminPassword" );
                     } ).toThrow( type = "twoFactorUnavailable" );
 
-                    expect( mockAuth.$count( "authenticate" ) ).toBe( 0, "a broken provider must never fall back to a password-only login" );
+                    expect( mockAuth.$count( "login" ) ).toBe( 0, "a broken provider must never fall back to a password-only login" );
                 } );
 
                 it( "FAILS CLOSED when the provider returns something that is not an array", function() {
@@ -230,7 +341,7 @@ component extends="tests.resources.BaseUnitSpec" {
                         model.authenticate( "admin@domain.com", "adminPassword" );
                     } ).toThrow( type = "twoFactorUnavailable" );
 
-                    expect( mockAuth.$count( "authenticate" ) ).toBe( 0 );
+                    expect( mockAuth.$count( "login" ) ).toBe( 0 );
                 } );
 
                 it( "FAILS CLOSED when a method has no usable id", function() {
@@ -240,7 +351,7 @@ component extends="tests.resources.BaseUnitSpec" {
                         model.authenticate( "admin@domain.com", "adminPassword" );
                     } ).toThrow( type = "twoFactorUnavailable" );
 
-                    expect( mockAuth.$count( "authenticate" ) ).toBe( 0 );
+                    expect( mockAuth.$count( "login" ) ).toBe( 0 );
                 } );
 
             } );
@@ -256,8 +367,8 @@ component extends="tests.resources.BaseUnitSpec" {
                     model.$( "hasTwoFactorProvider", true );
                     model.$( "hasTwoFactorEnrolment", true );
                     model.$( "getTwoFactorProvider", mockProvider );
-                    model.$( "getPendingStorage", mockStorage );
-                    model.$( "epochSeconds", 1000 );
+                    variables.pendingLogins = usePendingLogins( model, mockStorage );
+                    pendingLogins.$( "epochSeconds", 1000 );
 
                     variables.user = createStub();
                     user.$( "canAuthenticate", true );
@@ -359,7 +470,7 @@ component extends="tests.resources.BaseUnitSpec" {
 
                     model.authenticate( "admin@domain.com", "adminPassword" );
 
-                    expect( mockAuth.$once( "authenticate" ) ).toBeTrue();
+                    expect( mockAuth.$once( "login" ) ).toBeTrue();
                     expect( mockStorage.$count( "set" ) ).toBe( 0 );
                 } );
 
@@ -397,9 +508,19 @@ component extends="tests.resources.BaseUnitSpec" {
                     expect( model.getTwoFactorStage( { stage: "ENROLX" } ) ).toBe( "code" );
                     expect( model.getTwoFactorStage( { stage: [ "enrol" ] } ) ).toBe( "code" );
                     expect( model.getTwoFactorStage( { stage: "enrol" } ) ).toBe( "enrol" );
+                    expect( model.getTwoFactorStage( { stage: "device" } ) ).toBe( "device" );
+                    expect( model.getTwoFactorStage( { stage: "DEVICEX" } ) ).toBe( "code" );
                 } );
 
-                it( "updatePendingTwoFactor() changes only methodId, sendFailed, target and rememberMe", function() {
+                it( "beginTwoFactorEnrolment() never moves a device sign-in to set-up", function() {
+                    mockStorage.$( "get", { userId: 42, via: "password", expiresAt: 1300, stage: "device", methodId: "" } );
+
+                    model.beginTwoFactorEnrolment( "email-proof" );
+
+                    expect( mockStorage.$count( "set" ) ).toBe( 0, "a device code proves the inbox, not a second factor" );
+                } );
+
+                it( "updatePendingTwoFactor() changes only methodId and sendFailed", function() {
                     mockStorage.$( "get", { userId: 42, via: "password", expiresAt: 1001, stage: "code", methodId: "totp", sendFailed: false, target: "", rememberMe: false } );
 
                     model.updatePendingTwoFactor( {
@@ -424,8 +545,9 @@ component extends="tests.resources.BaseUnitSpec" {
                     expect( saved ).notToHaveKey( "verifiedMethodId" );
                     expect( saved.methodId ).toBe( "email" );
                     expect( saved.sendFailed ).toBeTrue();
-                    expect( saved.target ).toBe( "/admin/" );
-                    expect( saved.rememberMe ).toBeTrue();
+                    // Set once by storePendingLogin(), from authenticate()'s context.
+                    expect( saved.target ).toBe( "" );
+                    expect( saved.rememberMe ).toBeFalse();
                 } );
 
             } );
@@ -439,8 +561,8 @@ component extends="tests.resources.BaseUnitSpec" {
                     mockStorage.$( "delete", true );
 
                     model.$( "getTwoFactorProvider", mockProvider );
-                    model.$( "getPendingStorage", mockStorage );
-                    model.$( "epochSeconds", 1000 );
+                    variables.pendingLogins = usePendingLogins( model, mockStorage );
+                    pendingLogins.$( "epochSeconds", 1000 );
                 } );
 
                 it( "getTwoFactorMethods() fills in the defaults for each method", function() {
@@ -475,8 +597,8 @@ component extends="tests.resources.BaseUnitSpec" {
                     mockStorage.$( "get", { userId: 42, expiresAt: 1000, methodId: "totp" } );
 
                     expect( model.getPendingTwoFactor() ).toBeEmpty();
-                    // The pending login, and the set-up step held for it.
-                    expect( mockStorage.$count( "delete" ) ).toBe( 2 );
+                    // The pending login, and the set-up step and device code held for it.
+                    expect( mockStorage.$count( "delete" ) ).toBe( 3 );
                 } );
 
                 it( "updatePendingTwoFactor() saves changes but never the user or the expiry", function() {
@@ -533,7 +655,7 @@ component extends="tests.resources.BaseUnitSpec" {
 
                     expect( mockAuth.$once( "login" ) ).toBeTrue();
                     expect( model.$count( "rememberMe" ) ).toBe( 0 );
-                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__twoFactorSetupStep", "login__pendingSso" ] );
+                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__twoFactorSetupStep", "login__deviceCode", "login__pendingSso" ] );
                 } );
 
                 it( "completeLogin() saves a remember-me token only when asked", function() {
@@ -557,7 +679,83 @@ component extends="tests.resources.BaseUnitSpec" {
                     } ).toThrow( type = "notAuthenticatable" );
 
                     expect( mockAuth.$count( "login" ) ).toBe( 0 );
-                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__twoFactorSetupStep", "login__pendingSso" ] );
+                    expect( model.$count( "rotateSessionId" ) ).toBe( 0 );
+                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__twoFactorSetupStep", "login__deviceCode", "login__pendingSso" ] );
+                } );
+
+                it( "completeLogin() clears the pending state, THEN rotates the session id, THEN logs in", function() {
+                    // With cache-backed storage the old id's data is left behind, not moved,
+                    // so it must be cleared before the rotation. postLogin must see the new id.
+                    // Each callback records how many rotations had happened by then.
+                    var log = { "clears" : [], "logins" : [] };
+                    var user = createStub();
+                    user.$( "canAuthenticate", true );
+                    mockStorage.$( "delete" ).$callback( function() { log.clears.append( model.$count( "rotateSessionId" ) ); return true; } );
+                    mockAuth.$( "login" ).$callback( function() { log.logins.append( model.$count( "rotateSessionId" ) ); return user; } );
+
+                    model.completeLogin( user, { via: "passkey" } );
+
+                    expect( model.$once( "rotateSessionId" ) ).toBeTrue();
+                    expect( log.clears ).notToBeEmpty();
+                    expect( log.clears.every( function( count ) { return count == 0; } ) ).toBeTrue( "every clear must come before the rotation" );
+                    expect( log.logins ).toBe( [ 1 ], "login() must come after the rotation" );
+                } );
+
+            } );
+
+            describe( "rotateSessionId()", function() {
+
+                beforeEach( function( currentSpec ) {
+                    // A fresh instance: the outer beforeEach stubs rotateSessionId() itself.
+                    variables.rotator = createMock( "cblogin.models.LoginService" );
+                    getWireBox().autowire( variables.rotator );
+                    variables.mockLogger = createStub();
+                    mockLogger.$( "error" );
+                    mockLogger.$( "warn" );
+                    rotator.$property( "logger", "variables", mockLogger );
+                } );
+
+                it( "calls the engine's sessionRotate()", function() {
+                    // Stubbed: the real one would rotate the test runner's session.
+                    rotator.$( "invokeSessionRotate", true );
+                    rotator.$( "warnOnce" );
+
+                    rotator.rotateSessionId();
+
+                    expect( rotator.$once( "invokeSessionRotate" ) ).toBeTrue();
+                } );
+
+                it( "FAILS OPEN: a rotation that throws is logged at error and the login goes on", function() {
+                    rotator.$( "invokeSessionRotate" ).$throws( type = "Boom", message = "no sessions" );
+
+                    expect( function() {
+                        rotator.rotateSessionId();
+                    } ).notToThrow();
+
+                    expect( mockLogger.$once( "error" ) ).toBeTrue();
+                } );
+
+                it( "warns once at error level when the session id did not change", function() {
+                    // The stub rotates nothing, as Adobe does for J2EE sessions.
+                    rotator.$( "invokeSessionRotate", true );
+                    rotator.$( "warnOnce" );
+
+                    rotator.rotateSessionId();
+
+                    expect( rotator.$once( "warnOnce" ) ).toBeTrue();
+                    expect( rotator.$callLog().warnOnce[ 1 ][ 1 ] ).toBe( "rotateSessionId.unchanged" );
+                    expect( rotator.$callLog().warnOnce[ 1 ][ 3 ] ).toBe( "error" );
+                } );
+
+                it( "does nothing when security.rotateSessionId is false", function() {
+                    var settings = duplicate( rotator.$getProperty( "settings" ) );
+                    settings.security.rotateSessionId = false;
+                    rotator.$property( propertyName = "settings", mock = settings );
+                    rotator.$( "invokeSessionRotate", true );
+
+                    rotator.rotateSessionId();
+
+                    expect( rotator.$count( "invokeSessionRotate" ) ).toBe( 0 );
                 } );
 
             } );
@@ -747,6 +945,8 @@ component extends="tests.resources.BaseUnitSpec" {
                     model.attemptRememberMeRecall( event );
 
                     expect( mockAuth.$once( "login" ) ).toBeTrue();
+                    // Recall ends in completeLogin(), so it gets a new session id too.
+                    expect( model.$once( "rotateSessionId" ) ).toBeTrue();
                     expect( mockAudit.$once( "recordAttempt" ) ).toBeTrue();
                 } );
 
@@ -975,7 +1175,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     mailPayload.$( "hasErrors", false );
                     mockMail.$( "newMail", mailPayload );
                     mockMail.$( "send", mailPayload );
-                    model.$property( propertyName = "mailService", mock = mockMail );
+                    model.$( "getMailService", mockMail );
 
                     model.enablePasswordReset( "dave+test@example.com" );
 
@@ -1085,7 +1285,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     mailPayload.$( "hasErrors", false );
                     mockMail.$( "newMail", mailPayload );
                     mockMail.$( "send", mailPayload );
-                    model.$property( propertyName = "mailService", mock = mockMail );
+                    model.$( "getMailService", mockMail );
 
                     model.enablePasswordReset( "admin@domain.com" );
 
@@ -1171,7 +1371,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     mockMail.$( "send", mailPayload );
 
                     model.$property( propertyName = "renderer", mock = mockRenderer );
-                    model.$property( propertyName = "mailService", mock = mockMail );
+                    model.$( "getMailService", mockMail );
 
                     var user = createStub();
                     user.$( "getDisplayName", "Ada" );
@@ -1199,491 +1399,6 @@ component extends="tests.resources.BaseUnitSpec" {
 
                     expect( function() { model.logOut(); } ).notToThrow();
                     expect( mockAuth.$once( "logout" ) ).toBeTrue();
-                } );
-
-            } );
-
-            describe( "resolveTheme()", function() {
-
-                beforeEach( function() {
-                    // Capture warnings. Register every method before asserting a count:
-                    // $count returns -1 for a method that was never stubbed.
-                    variables.mockLogger = createStub();
-                    mockLogger.$( "warn" );
-                    mockLogger.$( "error" );
-                    mockLogger.$( "canWarn", true );
-                    mockLogger.$( "canError", true );
-                    model.$property( "logger", "variables", mockLogger );
-                    model.$( "getPaletteNames", [ "amber", "emerald", "mono", "synthwave" ] );
-                } );
-
-                it( "describes the standalone look for 'auto'", function() {
-                    var t = model.resolveTheme( { theme: "auto" } );
-                    expect( t.provider ).toBeFalse();
-                    expect( t.prefix ).toBe( "login" );
-                    expect( t.name ).toBe( "login" );
-                    expect( t.mode ).toBe( "auto" );
-                    expect( t.modes ).toBe( "light dark" );
-                    expect( t.defaultMode ).toBe( "auto" );
-                    // Never "auto": the server prints a concrete mode the boot script corrects.
-                    expect( t.initialMode ).toBe( "light" );
-                    expect( t.allowUserMode ).toBeFalse();
-                    expect( t.modeStorageKey ).toBe( "" );
-                    expect( t.legacyModeKey ).toBe( "" );
-                    expect( t.shipKit ).toBeTrue();
-                    expect( t.shipModuleCss ).toBeTrue();
-                    expect( t.headMarkup ).toBe( "" );
-                    expect( t.htmlAttributes ).toBeStruct().toBeEmpty();
-                } );
-
-                it( "fixes the mode for 'light' and 'dark'", function() {
-                    var light = model.resolveTheme( { theme: "light" } );
-                    expect( light.modes ).toBe( "light" );
-                    expect( light.defaultMode ).toBe( "light" );
-                    expect( light.initialMode ).toBe( "light" );
-
-                    var dark = model.resolveTheme( { theme: "dark" } );
-                    expect( dark.modes ).toBe( "dark" );
-                    expect( dark.defaultMode ).toBe( "dark" );
-                    expect( dark.initialMode ).toBe( "dark" );
-                } );
-
-                it( "ships no CSS for 'unstyled'", function() {
-                    var t = model.resolveTheme( { theme: "unstyled", palette: "emerald", accent: "##1d4ed8" } );
-                    expect( t.mode ).toBe( "unstyled" );
-                    expect( t.shipKit ).toBeFalse();
-                    expect( t.shipModuleCss ).toBeFalse();
-                    expect( t.palette ).toBe( "" );
-                    expect( t.accentCss ).toBe( "" );
-                } );
-
-                it( "maps the simple* themes to their base mode and warns once each", function() {
-                    expect( model.resolveTheme( { theme: "simpleDark" } ).mode ).toBe( "dark" );
-                    expect( model.resolveTheme( { theme: "simpleDark" } ).mode ).toBe( "dark" );
-                    expect( model.resolveTheme( { theme: "simpleLight" } ).mode ).toBe( "light" );
-                    expect( model.resolveTheme( { theme: "SimpleAuto" } ).mode ).toBe( "auto" );
-                    expect( mockLogger.$count( "warn" ) ).toBe( 3 );
-                } );
-
-                it( "maps 'none' to 'auto' and explains why, once", function() {
-                    var t = model.resolveTheme( { theme: "none" } );
-                    model.resolveTheme( { theme: "none" } );
-                    expect( t.mode ).toBe( "auto" );
-                    expect( t.shipKit ).toBeTrue();
-                    expect( mockLogger.$count( "warn" ) ).toBe( 1 );
-                    expect( mockLogger.$callLog().warn[ 1 ][ 1 ] ).toInclude( "--ntn-*" );
-                } );
-
-                it( "falls back to 'auto' on an unknown theme and warns once", function() {
-                    expect( model.resolveTheme( { theme: "bogus" } ).mode ).toBe( "auto" );
-                    model.resolveTheme( { theme: "bogus" } );
-                    expect( mockLogger.$count( "warn" ) ).toBe( 1 );
-                } );
-
-                it( "does not warn for a valid theme in any casing", function() {
-                    expect( model.resolveTheme( { theme: "DARK" } ).mode ).toBe( "dark" );
-                    expect( model.resolveTheme( {} ).mode ).toBe( "auto" );
-                    expect( mockLogger.$count( "warn" ) ).toBe( 0 );
-                } );
-
-                it( "accepts a built palette and names its Vite entry", function() {
-                    var t = model.resolveTheme( { theme: "auto", palette: "Emerald" } );
-                    expect( t.palette ).toBe( "emerald" );
-                    expect( t.paletteEntry ).toBe( "resources/kits/nocturne/themes/emerald.css" );
-                } );
-
-                it( "ignores a palette the build did not produce, and warns once", function() {
-                    // violet is the kit's built-in default and has no palette file.
-                    var t = model.resolveTheme( { theme: "auto", palette: "violet" } );
-                    model.resolveTheme( { theme: "auto", palette: "violet" } );
-                    expect( t.palette ).toBe( "" );
-                    expect( t.paletteEntry ).toBe( "" );
-                    expect( mockLogger.$count( "warn" ) ).toBe( 1 );
-                } );
-
-                it( "builds the accent ramp from a hex or oklch() colour", function() {
-                    var hex = model.resolveTheme( { theme: "auto", accent: "##1d4ed8" } ).accentCss;
-                    expect( hex ).toInclude( "--ntn-accent-600:##1d4ed8" );
-                    expect( hex ).toInclude( "--ntn-accent-fg:" );
-                    expect( model.resolveTheme( { theme: "auto", accent: "oklch(0.6 0.16 258)" } ).accentCss ).toInclude( "--ntn-accent-500:" );
-                } );
-
-                it( "picks a dark ink and dark check art for a light accent", function() {
-                    var css = model.resolveTheme( { theme: "auto", accent: "##f5c542" } ).accentCss;
-                    expect( css ).notToInclude( "--ntn-accent-fg:##ffffff" );
-                    expect( css ).toInclude( "--ntn-check-mark:var(--ntn-check-mark-ink)" );
-                } );
-
-                it( "drops other colour syntaxes and injection attempts, and warns once each", function() {
-                    expect( model.resolveTheme( { theme: "auto", accent: "rgb(29, 78, 216)" } ).accentCss ).toBe( "" );
-                    expect( model.resolveTheme( { theme: "auto", accent: "rgb(29, 78, 216)" } ).accentCss ).toBe( "" );
-                    var t = model.resolveTheme( { theme: "auto", accent: "red; } body { display:none" } );
-                    expect( t.accentCss ).toBe( "" );
-                    expect( mockLogger.$count( "warn" ) ).toBe( 2 );
-                } );
-
-                it( "reports the accepted accent, and nothing for a rejected one", function() {
-                    expect( model.resolveTheme( { theme: "auto", accent: " ##1d4ed8 " } ).accent ).toBe( "##1d4ed8" );
-                    expect( model.resolveTheme( { theme: "auto", accent: "rgb(1,2,3)" } ).accent ).toBe( "" );
-                } );
-
-                it( "no longer returns the 2.x Bootstrap keys", function() {
-                    var t = model.resolveTheme( { theme: "auto" } );
-                    for ( var key in [ "key", "bodyClass", "bsColorMode", "shipStructural", "shipTheme" ] ) {
-                        expect( t ).notToHaveKey( key );
-                    }
-                } );
-
-                it( "never echoes the host's accent string into the CSS", function() {
-                    var css = model.resolveTheme( { theme: "auto", accent: "oklch(0.6 0.16 258)" } ).accentCss;
-                    expect( css ).notToInclude( "oklch(" );
-                } );
-
-            } );
-
-            describe( "theme provider", function() {
-
-                beforeEach( function() {
-                    variables.mockLogger = createStub();
-                    mockLogger.$( "warn" );
-                    mockLogger.$( "error" );
-                    model.$property( "logger", "variables", mockLogger );
-                    model.$( "getPaletteNames", [ "emerald" ] );
-
-                    variables.provider = getInstance( "MockThemeProvider@cblogin" ).reset();
-                    variables.providerSettings = duplicate( model.$getProperty( "settings" ) );
-                    providerSettings.themeProvider = "MockThemeProvider@cblogin";
-                    model.$property( "settings", "variables", providerSettings );
-                } );
-
-                afterEach( function() {
-                    getInstance( "MockThemeProvider@cblogin" ).reset();
-                } );
-
-                describe( "fetchProviderTheme()", function() {
-
-                    it( "returns {} when no provider is configured", function() {
-                        providerSettings.themeProvider = "";
-                        expect( model.fetchProviderTheme( createStub(), {} ) ).toBeEmpty();
-                        expect( provider.getCalls() ).toBe( 0 );
-                    } );
-
-                    it( "returns the provider's answer and keeps it for the request", function() {
-                        var prc = {};
-                        expect( model.fetchProviderTheme( createStub(), prc ).prefix ).toBe( "acme" );
-                        model.fetchProviderTheme( createStub(), prc );
-                        expect( provider.getCalls() ).toBe( 1 );
-                        expect( prc ).toHaveKey( "_loginProviderTheme" );
-                    } );
-
-                    it( "soft-fails and logs once when the provider throws", function() {
-                        provider.setThrows( true );
-                        expect( model.fetchProviderTheme( createStub(), {} ) ).toBeEmpty();
-                        expect( model.fetchProviderTheme( createStub(), {} ) ).toBeEmpty();
-                        expect( mockLogger.$count( "error" ) ).toBe( 1 );
-                    } );
-
-                    it( "soft-fails and logs once when the provider cannot be resolved", function() {
-                        providerSettings.themeProvider = "NoSuchProvider@nowhere";
-                        expect( model.fetchProviderTheme( createStub(), {} ) ).toBeEmpty();
-                        expect( model.fetchProviderTheme( createStub(), {} ) ).toBeEmpty();
-                        expect( mockLogger.$count( "error" ) ).toBe( 1 );
-                    } );
-
-                    it( "treats an empty answer as 'use the standalone look' without logging", function() {
-                        provider.setTheme( {} );
-                        expect( model.fetchProviderTheme( createStub(), {} ) ).toBeEmpty();
-                        expect( mockLogger.$count( "error" ) ).toBe( 0 );
-                    } );
-
-                } );
-
-                describe( "resolveTheme() with a provider theme", function() {
-
-                    it( "takes the provider's values", function() {
-                        var t = model.resolveTheme( { theme: "auto" }, provider.defaultTheme() );
-                        expect( t.provider ).toBeTrue();
-                        expect( t.prefix ).toBe( "acme" );
-                        expect( t.name ).toBe( "acme-theme" );
-                        expect( t.modes ).toBe( "dark light" );
-                        expect( t.defaultMode ).toBe( "auto" );
-                        expect( t.initialMode ).toBe( "dark" );
-                        expect( t.allowUserMode ).toBeTrue();
-                        expect( t.modeStorageKey ).toBe( "acme-mode" );
-                        expect( t.legacyModeKey ).toBe( "acme-theme" );
-                        expect( t.headMarkup ).toInclude( "data-acme-head" );
-                        expect( t.htmlAttributes[ "data-density" ] ).toBe( "compact" );
-                    } );
-
-                    it( "ships no kit, palette or accent of its own, but keeps the module CSS", function() {
-                        var t = model.resolveTheme( { theme: "auto", palette: "emerald", accent: "##1d4ed8" }, provider.defaultTheme() );
-                        expect( t.shipKit ).toBeFalse();
-                        expect( t.shipModuleCss ).toBeTrue();
-                        expect( t.palette ).toBe( "" );
-                        expect( t.paletteEntry ).toBe( "" );
-                        expect( t.accentCss ).toBe( "" );
-                    } );
-
-                    it( "lets the provider opt out of the module CSS", function() {
-                        var answer = provider.defaultTheme();
-                        answer.shipModuleCss = false;
-                        expect( model.resolveTheme( { theme: "auto" }, answer ).shipModuleCss ).toBeFalse();
-                    } );
-
-                    it( "drops the module CSS for 'unstyled' but keeps the provider's head markup", function() {
-                        var t = model.resolveTheme( { theme: "unstyled" }, provider.defaultTheme() );
-                        expect( t.shipModuleCss ).toBeFalse();
-                        expect( t.headMarkup ).toInclude( "data-acme-head" );
-                    } );
-
-                    it( "keeps styling.logo unless the provider supplies one", function() {
-                        expect( model.resolveTheme( { logo: "/host.png" }, provider.defaultTheme() ).logo ).toBe( "/host.png" );
-                        var answer = provider.defaultTheme();
-                        answer.logo = "/acme.png";
-                        expect( model.resolveTheme( { logo: "/host.png" }, answer ).logo ).toBe( "/acme.png" );
-                    } );
-
-                    it( "ignores a provider without a valid prefix, and logs once", function() {
-                        for ( var bad in [ "", "Acme", "acme-ui", "1acme", "acme;" ] ) {
-                            var answer = provider.defaultTheme();
-                            answer.prefix = bad;
-                            var t = model.resolveTheme( { theme: "auto" }, answer );
-                            expect( t.provider ).toBeFalse( "prefix [#bad#]" );
-                            expect( t.prefix ).toBe( "login" );
-                        }
-                        model.resolveTheme( { theme: "auto" }, { prefix: "acme-ui" } );
-                        expect( mockLogger.$count( "error" ) ).toBe( 5 );
-                    } );
-
-                    it( "falls back to defaults for invalid optional values", function() {
-                        var t = model.resolveTheme( { theme: "auto" }, {
-                            prefix         : "acme",
-                            name           : "Bad Name!",
-                            modes          : "dark sepia dark",
-                            defaultMode    : "sometimes",
-                            initialMode    : "light",
-                            allowUserMode  : "maybe",
-                            modeStorageKey : "acme mode<",
-                            headMarkup     : { html: "a struct, not a string" }
-                        } );
-                        expect( t.name ).toBe( "acme" );
-                        expect( t.modes ).toBe( "dark" );
-                        expect( t.defaultMode ).toBe( "auto" );
-                        // light is not in modes, so the first supported mode wins.
-                        expect( t.initialMode ).toBe( "dark" );
-                        expect( t.allowUserMode ).toBeFalse();
-                        expect( t.modeStorageKey ).toBe( "" );
-                        expect( t.headMarkup ).toBe( "" );
-                    } );
-
-                    it( "keeps only safe data-* html attributes", function() {
-                        var t = model.resolveTheme( { theme: "auto" }, {
-                            prefix         : "acme",
-                            htmlAttributes : {
-                                "data-density"    : "compact",
-                                "DATA-Zone"       : "eu",
-                                "onclick"         : "alert(1)",
-                                "data-theme"      : "light",
-                                "data-mode-key"   : "x",
-                                "data-login-test" : "x",
-                                "data-bad name"   : "x",
-                                "data-complex"    : { a: 1 }
-                            }
-                        } );
-                        // arraySort() in place: the member sort() returns a boolean on Adobe CF.
-                        var kept = structKeyArray( t.htmlAttributes );
-                        arraySort( kept, "text" );
-                        expect( kept ).toBe( [ "data-density", "data-zone" ] );
-                    } );
-
-                } );
-
-            } );
-
-            describe( "getPaletteNames()", function() {
-
-                it( "lists the palettes in the built Vite manifest", function() {
-                    var names = model.getPaletteNames();
-                    expect( names ).toBeArray();
-                    expect( names ).toInclude( "emerald" );
-                    expect( names ).notToInclude( "violet" );
-                    // Sorted, and only names, never paths.
-                    for ( var name in names ) {
-                        expect( name ).toMatch( "^[a-z][a-z0-9-]*$" );
-                    }
-                } );
-
-            } );
-
-            describe( "applyLayout() theme extras", function() {
-
-                it( "points the boot script at the module root with a content hash", function() {
-                    var mockEvent = createStub();
-                    mockEvent.$( "setLayout" );
-                    mockEvent.$( "setHTTPHeader" );
-                    mockEvent.$( "getModuleRoot", "/modules/cblogin" );
-                    var prc = {};
-
-                    model.applyLayout( mockEvent, prc );
-
-                    expect( prc.theme.bootScriptUrl ).toMatch( "^/modules/cblogin/includes/boot/mode-boot\.js\?v=[0-9a-f]{10}$" );
-                    expect( prc.theme ).toHaveKey( "version" );
-                } );
-
-                it( "publishes the provider's theme when one is configured", function() {
-                    var provider = getInstance( "MockThemeProvider@cblogin" ).reset();
-                    var s = duplicate( model.$getProperty( "settings" ) );
-                    s.themeProvider = "MockThemeProvider@cblogin";
-                    model.$property( "settings", "variables", s );
-
-                    var mockEvent = createStub();
-                    mockEvent.$( "setLayout" );
-                    mockEvent.$( "setHTTPHeader" );
-                    mockEvent.$( "getModuleRoot", "/modules/cblogin" );
-                    var prc = {};
-
-                    model.applyLayout( mockEvent, prc );
-                    // Widgets.cfc runs a second event: the provider is asked once per request.
-                    model.applyLayout( mockEvent, prc );
-
-                    expect( prc.theme.provider ).toBeTrue();
-                    expect( prc.theme.prefix ).toBe( "acme" );
-                    expect( provider.getCalls() ).toBe( 1 );
-                } );
-
-                it( "hashes the boot script once per singleton", function() {
-                    expect( model.getBootScriptHash() ).toBe( model.getBootScriptHash() );
-                    expect( len( model.getBootScriptHash() ) ).toBe( 10 );
-                } );
-
-            } );
-
-            describe( "resolveSecurityHeaders()", function() {
-
-                // The struct the module actually ships. Specs copy and edit it so each one
-                // states only the setting it is about.
-                var SHIPPED = {
-                    contentSecurityPolicy : "",
-                    frameOptions          : "SAMEORIGIN",
-                    referrerPolicy        : "strict-origin"
-                };
-
-                it( "sends the two shipped headers and no CSP by default", function() {
-                    var h = model.resolveSecurityHeaders( duplicate( SHIPPED ) );
-
-                    expect( h ).toHaveKey( "X-Frame-Options" );
-                    expect( h[ "X-Frame-Options" ] ).toBe( "SAMEORIGIN" );
-                    expect( h ).toHaveKey( "Referrer-Policy" );
-                    expect( h[ "Referrer-Policy" ] ).toBe( "strict-origin" );
-
-                    // The whole point of the change: this module ships no policy, because a
-                    // hard-coded frame-src blocked every captcha provider except reCAPTCHA.
-                    expect( h ).notToHaveKey( "Content-Security-Policy" );
-                } );
-
-                it( "omits a header whose setting is an empty string", function() {
-                    var config = duplicate( SHIPPED );
-                    config.frameOptions   = "";
-                    config.referrerPolicy = "";
-
-                    var h = model.resolveSecurityHeaders( config );
-
-                    expect( h ).notToHaveKey( "X-Frame-Options" );
-                    expect( h ).notToHaveKey( "Referrer-Policy" );
-                    expect( h ).toBeEmpty();
-                } );
-
-                it( "sends a host-configured CSP exactly as written", function() {
-                    var config = duplicate( SHIPPED );
-                    config.contentSecurityPolicy = "default-src 'self'; frame-src https://challenges.cloudflare.com";
-
-                    var h = model.resolveSecurityHeaders( config );
-
-                    expect( h[ "Content-Security-Policy" ] ).toBe( config.contentSecurityPolicy );
-                } );
-
-                it( "drops an unknown frameOptions value instead of sending it", function() {
-                    var config = duplicate( SHIPPED );
-                    config.frameOptions = "ALLOW-FROM https://partner.example";
-
-                    var h = model.resolveSecurityHeaders( config );
-
-                    // ALLOW-FROM was removed from the spec; sending it protects nobody.
-                    expect( h ).notToHaveKey( "X-Frame-Options" );
-                    // The other headers still resolve.
-                    expect( h ).toHaveKey( "Referrer-Policy" );
-                } );
-
-                it( "drops an unknown referrerPolicy value instead of sending it", function() {
-                    var config = duplicate( SHIPPED );
-                    config.referrerPolicy = "strict";
-
-                    var h = model.resolveSecurityHeaders( config );
-
-                    expect( h ).notToHaveKey( "Referrer-Policy" );
-                    expect( h ).toHaveKey( "X-Frame-Options" );
-                } );
-
-                it( "returns canonical casing when a host miscases a value", function() {
-                    var config = duplicate( SHIPPED );
-                    config.frameOptions   = "sameorigin";
-                    config.referrerPolicy = "SAME-ORIGIN";
-
-                    var h = model.resolveSecurityHeaders( config );
-
-                    expect( h[ "X-Frame-Options" ] ).toBe( "SAMEORIGIN" );
-                    expect( h[ "Referrer-Policy" ] ).toBe( "same-origin" );
-                } );
-
-                it( "accepts DENY for frameOptions", function() {
-                    var config = duplicate( SHIPPED );
-                    config.frameOptions = "DENY";
-
-                    expect( model.resolveSecurityHeaders( config )[ "X-Frame-Options" ] ).toBe( "DENY" );
-                } );
-
-                it( "trims surrounding whitespace off a configured value", function() {
-                    var config = duplicate( SHIPPED );
-                    config.frameOptions = "  DENY  ";
-
-                    expect( model.resolveSecurityHeaders( config )[ "X-Frame-Options" ] ).toBe( "DENY" );
-                } );
-
-                it( "refuses a CSP containing a line break", function() {
-                    // Response splitting: everything after the CRLF would be read as another
-                    // header. Settings can come from an environment variable, so the value is
-                    // checked rather than trusted.
-                    var config = duplicate( SHIPPED );
-                    config.contentSecurityPolicy = "default-src 'self'#chr( 13 )##chr( 10 )#X-Evil: 1";
-
-                    expect( model.resolveSecurityHeaders( config ) ).notToHaveKey( "Content-Security-Policy" );
-                } );
-
-                it( "refuses a CSP containing a bare line feed", function() {
-                    var config = duplicate( SHIPPED );
-                    config.contentSecurityPolicy = "default-src 'self'#chr( 10 )#X-Evil: 1";
-
-                    expect( model.resolveSecurityHeaders( config ) ).notToHaveKey( "Content-Security-Policy" );
-                } );
-
-                it( "falls back to the shipped defaults when keys are missing", function() {
-                    // A host may override one key, and a foreign caller may pass a partial
-                    // struct. Neither should lose the other headers.
-                    var h = model.resolveSecurityHeaders( { frameOptions: "DENY" } );
-
-                    expect( h[ "X-Frame-Options" ] ).toBe( "DENY" );
-                    expect( h[ "Referrer-Policy" ] ).toBe( "strict-origin" );
-                    expect( h ).notToHaveKey( "Content-Security-Policy" );
-                } );
-
-                it( "returns an empty struct when every header is disabled", function() {
-                    var h = model.resolveSecurityHeaders( {
-                        contentSecurityPolicy : "",
-                        frameOptions          : "",
-                        referrerPolicy        : ""
-                    } );
-
-                    expect( h ).toBeEmpty();
                 } );
 
             } );
@@ -1732,39 +1447,71 @@ component extends="tests.resources.BaseUnitSpec" {
                     expect( call.value ).toBe( "SAMEORIGIN" );
                 } );
 
-                it( "emitSecurityHeaders sends nothing when every header is disabled", function() {
-                    makePublic( model, "emitSecurityHeaders" );
+            } );
 
-                    var mockEvent = createStub();
-                    // Register the method first: $count returns -1 for a method never stubbed.
-                    mockEvent.$( "setHTTPHeader" );
+            describe( "layout delegates", function() {
 
-                    model.emitSecurityHeaders( mockEvent, structNew( "ordered" ) );
+                // The theme and header code lives in LoginTheme and SecurityHeaders
+                // (LoginThemeTest, SecurityHeadersTest). These specs prove LoginService
+                // still reaches them, so the hard-rule-4 homes keep working.
 
-                    expect( mockEvent.$count( "setHTTPHeader" ) ).toBe( 0 );
+                it( "is wired to the real LoginTheme and SecurityHeaders", function() {
+                    expect( isInstanceOf( model.$getProperty( "loginTheme" ), "cblogin.models.LoginTheme" ) ).toBeTrue();
+                    expect( isInstanceOf( model.$getProperty( "securityHeaders" ), "cblogin.models.SecurityHeaders" ) ).toBeTrue();
                 } );
 
-                it( "emitSecurityHeaders sends every header it is given", function() {
-                    makePublic( model, "emitSecurityHeaders" );
+                it( "forwards each theme and header method and returns the answer", function() {
+                    var theme = createStub();
+                    theme.$( "resolveTheme", { "marker" : "theme" } );
+                    theme.$( "fetchProviderTheme", { "marker" : "provider" } );
+                    theme.$( "mergeProviderTheme", { "marker" : "merged" } );
+                    theme.$( "getPaletteNames", [ "emerald" ] );
+                    theme.$( "getBootScriptHash", "abc1234567" );
+                    var headers = createStub();
+                    headers.$( "resolve", { "X-Frame-Options" : "DENY" } );
+                    model.$property( propertyName = "loginTheme", mock = theme );
+                    model.$property( propertyName = "securityHeaders", mock = headers );
 
+                    expect( model.resolveTheme( { theme : "dark" }, { prefix : "acme" } ).marker ).toBe( "theme" );
+                    expect( theme.$callLog().resolveTheme[ 1 ][ 2 ].prefix ).toBe( "acme" );
+                    expect( model.fetchProviderTheme( createStub(), {} ).marker ).toBe( "provider" );
+                    expect( model.mergeProviderTheme( {}, {} ).marker ).toBe( "merged" );
+                    expect( model.getPaletteNames() ).toBe( [ "emerald" ] );
+                    expect( model.getBootScriptHash() ).toBe( "abc1234567" );
+                    expect( model.resolveSecurityHeaders( { frameOptions : "DENY" } ) ).toHaveKey( "X-Frame-Options" );
+                    expect( headers.$callLog().resolve[ 1 ][ 1 ].frameOptions ).toBe( "DENY" );
+                } );
+
+                it( "resolveTheme() with one argument forwards no provider theme", function() {
+                    var theme = createStub();
+                    theme.$( "resolveTheme", {} );
+                    model.$property( propertyName = "loginTheme", mock = theme );
+
+                    model.resolveTheme( { theme : "auto" } );
+
+                    expect( theme.$callLog().resolveTheme[ 1 ][ 2 ] ).toBe( {} );
+                } );
+
+                it( "applyLayout() hands LoginTheme the caller's own prc", function() {
+                    var theme = createStub();
+                    theme.$( "forRequest" ).$callback( function( event, prc ) {
+                        arguments.prc.marker = "seen";
+                        return { "prefix" : "login" };
+                    } );
+                    model.$property( propertyName = "loginTheme", mock = theme );
                     var mockEvent = createStub();
+                    mockEvent.$( "setLayout" );
                     mockEvent.$( "setHTTPHeader" );
+                    var prc = {};
 
-                    var headers = structNew( "ordered" );
-                    headers[ "Content-Security-Policy" ] = "default-src 'self'";
-                    headers[ "X-Frame-Options" ]         = "DENY";
-                    headers[ "Referrer-Policy" ]         = "no-referrer";
+                    model.applyLayout( mockEvent, prc );
 
-                    model.emitSecurityHeaders( mockEvent, headers );
-
-                    expect( mockEvent.$count( "setHTTPHeader" ) ).toBe( 3 );
-
-                    var calls = mockEvent.$callLog().setHTTPHeader;
-                    expect( calls[ 1 ].name ).toBe( "Content-Security-Policy" );
-                    expect( calls[ 1 ].value ).toBe( "default-src 'self'" );
+                    expect( prc.marker ).toBe( "seen", "a copy of prc would lose the provider memo" );
+                    expect( prc.theme.prefix ).toBe( "login" );
                 } );
 
             } );
+
 
             describe( "isSafeRedirectTarget()", function() {
 
