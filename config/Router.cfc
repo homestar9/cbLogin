@@ -33,6 +33,12 @@ component {
         newRoute( "/two-factor/:anything" ).to( "errors.onMissingPage" );
         newRoute( "/two-factor/" ).to( "twoFactor.index" );
 
+        // device verification: the code page for a sign-in from an unknown browser, and its resend POST
+        newRoute( "/device/send/:anything" ).to( "errors.onMissingPage" );
+        newRoute( "/device/send/" ).to( "deviceChecks.send" );
+        newRoute( "/device/:anything" ).to( "errors.onMissingPage" );
+        newRoute( "/device/" ).to( "deviceChecks.index" );
+
         // passkey sign-in: the challenge (JSON) and the sign-in POST
         newRoute( "/passkey/options/:anything" ).to( "errors.onMissingPage" );
         newRoute( "/passkey/options/" ).to( "passkeys.options" );

@@ -395,8 +395,8 @@ delivered method, its code is sent as soon as the password is accepted.
 
 ### What your provider must do
 
-The module has no per-user storage, so it cannot do these for you. They are not
-optional.
+The module keeps no per-user storage for two-factor codes, so it cannot do these
+for you. They are not optional.
 
 - **Lock a user out for a while after several wrong codes.** While locked,
   `verifyCode()` returns false even for the right code. The module only
@@ -440,7 +440,8 @@ own test suite. It checks the lockout and the send limit against your provider.
 - **cbAuth events.** For a user with 2FA, cbAuth's `preAuthentication` and
   `postAuthentication` events do not fire. `preLogin` and `postLogin` fire after
   the code is accepted. Your user service's `isValidCredentials()` runs twice
-  on each login while a provider is set.
+  on each login while a provider is set or device verification is on. The same
+  holds for a device code.
 - **Server-side sessions.** The pending login is kept in the same session
   storage cbAuth uses. Do not point cbAuth at cookie storage.
 - **A passkey sign-in never asks for a code.** The module requires the passkey
@@ -453,8 +454,9 @@ own test suite. It checks the lockout and the send limit against your provider.
   page is cleared by `/login/logout/`, even when nobody is logged in yet.
 - **A provider can add its own steps as methods.** The module only knows "a
   code from one of these methods". A provider can return any delivered method,
-  for example a code emailed to confirm an unrecognized browser, and the code
-  page handles it like the others.
+  and the code page handles it like the others. To email a code to users
+  without 2FA when they use a new browser, turn on "Device verification"
+  instead.
 
 ### Required set-up at login
 
@@ -923,6 +925,123 @@ URL is built from the request's Host header, which a client can forge (see
   Use `Lax` (the usual default).
 - **Logging out is local.** It ends the session in your application only. The
   visitor stays signed in at the identity provider.
+- **No device check.** Device verification applies to password sign-ins only.
+
+## Device verification
+
+Device verification protects users who never turn on two-factor login. After a
+correct password, a user with **no second step** who signs in from a browser
+they have not used before is emailed a 6-digit code. The right code finishes
+the sign-in and marks the browser as known, so the next sign-in from it needs
+the password only. It is off by default.
+
+It is a device check, **not** two-factor login. A code sent by email is not a
+second factor (NIST 800-63B), because whoever controls the mailbox can also
+reset the password. It still stops someone who has only a leaked password.
+The pages and emails never call it two-factor.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `deviceVerification.enabled` | `false` | Turns the check on. |
+| `deviceVerification.store` | Empty | WireBox name of your `IDeviceStore`. Required when enabled. |
+| `deviceVerification.rememberDays` | `365` | How long the known-device cookie lasts. |
+| `deviceVerification.cookieName` | `cblogin_device` | The cookie's name: letters, digits, `_` and `-` only. |
+| `deviceVerification.codeMinutes` | `10` | How long a code works. |
+| `deviceVerification.maxCodesPerHour` | `5` | Codes one user can be sent per hour. Past it, the sign-in is refused until the hour passes. |
+| `deviceVerification.emailSubject` | `Your sign-in code` | The code email's subject. |
+| `deviceVerification.header`, `.title` | `Verify this device`, `Verify device` | The code page's heading and title. |
+
+The code page is `/login/device/`, drawn from the `deviceChecksIndex` view key.
+The email is the `emailDeviceCode` view key. Both can be overridden like any
+other view (see "View overrides").
+
+### Who does what
+
+- **The login module** decides when to ask, makes and checks the code, emails
+  it to the user's username, shows the code page and sets the known-device
+  cookie.
+- **Your store** keeps the known devices and counts the codes each user was
+  sent. Implement `cblogin.interfaces.IDeviceStore`; its six methods and their
+  rules are documented in that file. Copy `IDeviceStoreComplianceTest` from the
+  module's test harness into your own test suite and point `getSubject()` at
+  your store.
+
+A database table for known devices needs these columns:
+
+| Column | Details |
+| --- | --- |
+| `id` | The device id the module passes as `meta.id` (a UUID string) |
+| `userId` | Your user's id |
+| `tokenHash` | String, length 64 (a SHA-256 hex hash). Never the token itself. |
+| `createdDate` | Timestamp |
+| `lastSeenDate` | Timestamp, updated by `isKnown()` |
+
+Index `userId` and `tokenHash` together. Code sends need a second table, or a
+cache, of `( userId, sentDate )` rows. Delete devices whose `lastSeenDate` is
+older than `rememberDays`, and sends older than an hour, from a scheduled task:
+the browser forgets an old cookie, but the store does not.
+
+### Revoke devices after a password change
+
+A password reset through the module (`/login/update/`) removes every known
+device of that user, so their next sign-in from any browser asks for a code.
+**A password-change screen in your own application must do the same:**
+
+```cfc
+getInstance( "LoginService@cblogin" ).revokeKnownDevices( user );
+```
+
+It returns `true` when the devices were removed, and `false` (with an error
+logged) when no store is set or the store failed. It never undoes the new
+password. For a "Devices" screen, call your store's `list()` and `revoke()`
+directly.
+
+### How it behaves
+
+- **Who is asked.** Only a password sign-in by a user who has no two-factor
+  methods (or when no two-factor provider is set). A two-factor user gets the
+  two-factor code instead. Remember-me recall, passkeys and single sign-on are
+  never asked: they do not use the password.
+- **Known devices.** The cookie holds a random 256-bit token; your store gets
+  only its hash. It is `HttpOnly`, `Secure` and `SameSite=Lax`. It is checked
+  against the user who is signing in, so another account's cookie does not
+  count. A new cookie is made on every verified sign-in; a cookie already in the
+  browser is never reused. On a browser shared by two accounts, the last one to
+  verify is the known one. IP addresses and location are not used.
+- **Codes.** A code works once, expires after `codeMinutes`, and allows five
+  wrong tries before the sign-in ends and the password must be entered again.
+  "Send a new code" replaces the code, with five fresh tries. Only the code's
+  hash is kept, in the session. The code never appears in a log or audit row.
+- **Throttling.** Every wrong code counts as a failed login attempt, so the IP
+  throttle applies to guessing. Sending a code does not, so an office behind
+  one IP address is not blocked on the day you turn the feature on.
+  `maxCodesPerHour` limits sends per user instead, in your store, so it holds
+  across sessions.
+- **When the email cannot be sent, the user is let in.** The module logs an
+  error and writes an audit row ("Device check skipped: ..."). A broken mailer
+  must not lock every user out. This only works when your mailer reports the
+  failure: **a spooled or queued mailer always reports success**, so the user
+  waits for a code that never comes. The same happens, with an error logged,
+  for a user whose username is not an email address.
+- **Too many codes refuses the sign-in.** Past `maxCodesPerHour`, the password
+  form says to try again later. Letting the user in would make the limit a way
+  around the check.
+- **A broken store.** If `isKnown()` fails, the browser is treated as new and
+  the user is asked for a code. If `recordCodeSent()` fails, the code is sent
+  without a limit. If `remember()` fails, the sign-in finishes without a cookie.
+  Each is logged as an error.
+- **A missing store setting** throws `login.MissingDeviceStore` on the first
+  login request, like a missing audit service. At startup, an error is logged
+  when the feature is on but the store, the mail service or an email username
+  type is missing.
+- **On the day you turn it on, every user gets a code**, because no browser is
+  known yet. Make sure your mailer can take the burst.
+- **Plain-HTTP hosts drop the cookie.** Browsers keep a `Secure` cookie on
+  `https://` and on `http://localhost`. On any other plain-HTTP host, every
+  sign-in asks for a code.
+- **Logging out ends a pending sign-in**, as for two-factor.
+- **A new sign-in is not announced to the user.** Listen for `onDeviceVerified`
+  (see "Interception points") to send your own "new sign-in" email.
 
 ## Response security headers
 
@@ -1402,6 +1521,8 @@ Available keys and defaults:
 | `views.errorsOnMissingPage` | `errors/onMissingPage` |
 | `views.emailReset` | `emails/passwordReset` |
 | `views.emailUpdated` | `emails/passwordUpdated` |
+| `views.deviceChecksIndex` | `devicechecks/index` |
+| `views.emailDeviceCode` | `emails/deviceCode` |
 
 An unknown key passed to the module's view lookup throws
 `login.UnknownViewConfigKey`.
@@ -1447,12 +1568,13 @@ implementation.
 
 ## Interception points
 
-The module announces six events. Listen for any of them in your own interceptor.
+The module announces seven events. Listen for any of them in your own interceptor.
 
 | Name | When it fires | Data | Typical use |
 | --- | --- | --- | --- |
-| `onLoginSecurityCheck` | Before every login, reset, update and passkey request | `{}` | Add your own request gates, such as a geo block or maintenance mode. |
-| `onLoginAttempt` | After every login submit, every wrong two-factor code and every passkey sign-in. `username` is empty for a refused passkey | `{ username, success, message }` | Notify on suspicious activity. |
+| `onLoginSecurityCheck` | Before every login, reset, update, passkey and device-code request | `{}` | Add your own request gates, such as a geo block or maintenance mode. |
+| `onLoginAttempt` | After every login submit, every wrong two-factor or device code and every passkey sign-in. `username` is empty for a refused passkey | `{ username, success, message }` | Notify on suspicious activity. |
+| `onDeviceVerified` | Once, after a device code is accepted and the browser is stored as known (not when the store failed) | `{ user, deviceId, ip }` | Email the user a "new sign-in" notice. |
 | `onPasswordResetAttempt` | After every reset request, including one that failed validation or the human check. `success` is always `false`, so reset emails are throttled like failed logins | `{ emailAddress, success, message }` | Audit, or rate-limit by email address. |
 | `onPasswordUpdateAttempt` | After a reset-key failure or a successful password update | `{ emailAddress, success, message }` | Audit, or force a fresh two-factor enrolment. |
 | `onLogOut` | When a visitor logs out | `{ username, success, message }` | Clean up session-scoped state. |

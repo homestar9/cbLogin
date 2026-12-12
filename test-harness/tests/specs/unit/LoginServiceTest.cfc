@@ -397,6 +397,16 @@ component extends="tests.resources.BaseUnitSpec" {
                     expect( model.getTwoFactorStage( { stage: "ENROLX" } ) ).toBe( "code" );
                     expect( model.getTwoFactorStage( { stage: [ "enrol" ] } ) ).toBe( "code" );
                     expect( model.getTwoFactorStage( { stage: "enrol" } ) ).toBe( "enrol" );
+                    expect( model.getTwoFactorStage( { stage: "device" } ) ).toBe( "device" );
+                    expect( model.getTwoFactorStage( { stage: "DEVICEX" } ) ).toBe( "code" );
+                } );
+
+                it( "beginTwoFactorEnrolment() never moves a device sign-in to set-up", function() {
+                    mockStorage.$( "get", { userId: 42, via: "password", expiresAt: 1300, stage: "device", methodId: "" } );
+
+                    model.beginTwoFactorEnrolment( "email-proof" );
+
+                    expect( mockStorage.$count( "set" ) ).toBe( 0, "a device code proves the inbox, not a second factor" );
                 } );
 
                 it( "updatePendingTwoFactor() changes only methodId, sendFailed, target and rememberMe", function() {
@@ -475,8 +485,8 @@ component extends="tests.resources.BaseUnitSpec" {
                     mockStorage.$( "get", { userId: 42, expiresAt: 1000, methodId: "totp" } );
 
                     expect( model.getPendingTwoFactor() ).toBeEmpty();
-                    // The pending login, and the set-up step held for it.
-                    expect( mockStorage.$count( "delete" ) ).toBe( 2 );
+                    // The pending login, and the set-up step and device code held for it.
+                    expect( mockStorage.$count( "delete" ) ).toBe( 3 );
                 } );
 
                 it( "updatePendingTwoFactor() saves changes but never the user or the expiry", function() {
@@ -533,7 +543,7 @@ component extends="tests.resources.BaseUnitSpec" {
 
                     expect( mockAuth.$once( "login" ) ).toBeTrue();
                     expect( model.$count( "rememberMe" ) ).toBe( 0 );
-                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__twoFactorSetupStep", "login__pendingSso" ] );
+                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__twoFactorSetupStep", "login__deviceCode", "login__pendingSso" ] );
                 } );
 
                 it( "completeLogin() saves a remember-me token only when asked", function() {
@@ -557,7 +567,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     } ).toThrow( type = "notAuthenticatable" );
 
                     expect( mockAuth.$count( "login" ) ).toBe( 0 );
-                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__twoFactorSetupStep", "login__pendingSso" ] );
+                    expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__twoFactorSetupStep", "login__deviceCode", "login__pendingSso" ] );
                 } );
 
             } );
@@ -975,7 +985,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     mailPayload.$( "hasErrors", false );
                     mockMail.$( "newMail", mailPayload );
                     mockMail.$( "send", mailPayload );
-                    model.$property( propertyName = "mailService", mock = mockMail );
+                    model.$( "getMailService", mockMail );
 
                     model.enablePasswordReset( "dave+test@example.com" );
 
@@ -1085,7 +1095,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     mailPayload.$( "hasErrors", false );
                     mockMail.$( "newMail", mailPayload );
                     mockMail.$( "send", mailPayload );
-                    model.$property( propertyName = "mailService", mock = mockMail );
+                    model.$( "getMailService", mockMail );
 
                     model.enablePasswordReset( "admin@domain.com" );
 
@@ -1171,7 +1181,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     mockMail.$( "send", mailPayload );
 
                     model.$property( propertyName = "renderer", mock = mockRenderer );
-                    model.$property( propertyName = "mailService", mock = mockMail );
+                    model.$( "getMailService", mockMail );
 
                     var user = createStub();
                     user.$( "getDisplayName", "Ada" );
