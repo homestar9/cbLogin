@@ -19,8 +19,9 @@ The human check runs in `BaseHandler.verifyHumanOrFail()`, after `validateOrFail
 
 | Name | Announced | Data |
 | --- | --- | --- |
-| `onLoginSecurityCheck` | Every login, reset, update, passkey and SSO preHandler | `{}` |
-| `onLoginAttempt` | After every login submit, every wrong 2FA code, every finished 2FA set-up, every passkey sign-in (username `""` when refused) and every SSO sign-in (username `sso:<providerId>` when refused) | `{ username, success, message }` |
+| `onLoginSecurityCheck` | Every login, reset, update, passkey, SSO and device-code preHandler | `{}` |
+| `onLoginAttempt` | After every login submit, every wrong 2FA or device code, every finished 2FA set-up, every passkey sign-in (username `""` when refused) and every SSO sign-in (username `sso:<providerId>` when refused) | `{ username, success, message }` |
+| `onDeviceVerified` | Once after a right device code, when the store kept the device | `{ user, deviceId, ip }` |
 | `onPasswordResetAttempt` | After every reset request | `{ emailAddress, success: false, message }` |
 | `onPasswordUpdateAttempt` | After a reset-key failure or a successful update | `{ emailAddress, success, message }` |
 | `onLogOut` | On logout | `{ username, success, message }` |
@@ -50,6 +51,15 @@ It runs on every `/login/` request, GET and POST, and stores the result of one `
 - Wrong set-up codes on the built-in page are neither announced nor audited: the provider's lockout covers them (as for a host page).
 - An accepted code that leads to set-up writes one `createAttempt( success: true )` row and announces nothing. A refused `finish` writes a failed audit row and announces nothing; only a finished set-up (success) or a denied user (failure) is announced.
 - `Logout.index` clears the pending 2FA and SSO state even when nobody is logged in. Host set-up pages use a logout form as "Cancel".
+
+## Device verification
+
+1. `Main` catches `deviceVerificationRequired` and goes through the same `holdPendingLogin()` as `twoFactorRequired` (target, remember-me, one `success: true` audit row, relocate to `/login/device/`). Its audit text names the device check; never build it with `twoFactorStep()`. `deviceCodeLimited` shows an error and writes one failed audit row; it is not announced.
+2. `DeviceChecks.index` checks the code through `loginService.verifyDeviceCode()`, then `completeLogin()`, then `deviceVerification.rememberDevice()`, then announces `onDeviceVerified` and `onLoginAttempt`. `DeviceChecks.send` (POST-only) resends.
+3. `loadPending()` runs first in both actions: `NotFound` while the feature is off, stop for `prc.blocked`, clear for a logged-in visitor, and send a pending login in another stage to its own page. `TwoFactor.loadChallenge()` and `TwoFactorSetup` send stage `device` here.
+
+- The password step and every send are not announced: on rollout day every user is on a new device, and counting sends would block an office behind one IP. The store's per-user cap limits sends instead. Every wrong code IS a failed `onLoginAttempt`.
+- `Update` calls `loginService.revokeKnownDevices()` after `updatePassword()` and writes an audit row only when devices were revoked. A store failure never undoes the password.
 
 ## Passkeys
 

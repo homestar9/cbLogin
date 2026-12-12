@@ -3,8 +3,8 @@ component
     singleton
 {
 
-    property name="mailService" inject="mailService@cbmailservices";
     property name="wirebox" inject="wirebox";
+    property name="deviceVerification" inject="DeviceVerification@cblogin";
     property name="settings" inject="coldbox:modulesettings:cblogin";
     property name="renderer" inject="provider:coldbox:renderer";
     property name="requestService" inject="coldbox:RequestService";
@@ -19,11 +19,24 @@ component
     // Session key of the pending two-factor login (see getPendingTwoFactor()).
     variables.PENDING_TWO_FACTOR_KEY = "login__pendingTwoFactor";
 
-    // The stages of a pending two-factor login. "code": the user owes a code on the
+    // The stages of a pending login. "code": the user owes a two-factor code on the
     // code page. "enrol": the host must set up a method before the login ends
-    // (see beginTwoFactorEnrolment()). A pending login without a stage is "code".
-    variables.STAGE_CODE  = "code";
-    variables.STAGE_ENROL = "enrol";
+    // (see beginTwoFactorEnrolment()). "device": the user owes the sign-in code that
+    // device verification emailed (see startDeviceVerificationIfRequired()). A
+    // pending login without a stage is "code".
+    variables.STAGE_CODE   = "code";
+    variables.STAGE_ENROL  = "enrol";
+    variables.STAGE_DEVICE = "device";
+
+    // Session key of the device verification code, kept apart from the pending login
+    // so getPendingTwoFactor() never returns it: `{ codeHash, attempts }`. Ends with
+    // the pending login (see clearPendingTwoFactor()).
+    variables.DEVICE_CODE_KEY = "login__deviceCode";
+
+    // Wrong tries one device verification code allows before the pending login ends.
+    // A counter in the session is enough here, unlike for two-factor codes: it belongs
+    // to one code, and every new code costs a send that the store caps per user.
+    variables.DEVICE_CODE_ATTEMPTS = 5;
 
     // The only pending-login keys updatePendingTwoFactor() may change. An allowlist,
     // so no caller can move a login to another user, stage or expiry by accident.
@@ -54,7 +67,11 @@ component
      * When a two-factor provider is configured and this user has a second
      * step, nobody is logged in: a pending login is stored and
      * `twoFactorRequired` is thrown. A provider that fails throws
-     * `twoFactorUnavailable`. Every other case runs the code below unchanged.
+     * `twoFactorUnavailable`. When device verification is on and this user
+     * has no second step but signs in from an unknown browser, a code is
+     * emailed, a pending login is stored and `deviceVerificationRequired` is
+     * thrown (`deviceCodeLimited` when the user was sent too many codes).
+     * Every other case runs the code below unchanged.
      *
      * @username The submitted username, usually an email address.
      * @password The supplied password.
@@ -62,8 +79,8 @@ component
     void function authenticate( required string username, required string password ) {
 
         // Must run BEFORE cbAuth's authenticate(), which logs the session in.
-        if ( hasTwoFactorProvider() ) {
-            challengeIfTwoFactorRequired( arguments.username, arguments.password );
+        if ( hasTwoFactorProvider() || deviceVerification.isEnabled() ) {
+            challengeIfSecondStepRequired( arguments.username, arguments.password );
         }
 
         var auth = getAuth();
@@ -282,10 +299,12 @@ component
      * has expired (an expired one is removed).
      *
      * Keys: `userId`, `via`, `expiresAt` (seconds since 1970), `stage`
-     * ("code" or "enrol"), `methodId`, `rememberMe`, `target`, `sendFailed`.
-     * In the enrol stage also `enrolmentId` and `verifiedMethodId`. It never
-     * holds a password or a code. A pending login stored before stages
-     * existed has no `stage`; read it with getTwoFactorStage().
+     * ("code", "enrol" or "device"), `methodId`, `rememberMe`, `target`,
+     * `sendFailed`. In the enrol stage also `enrolmentId` and
+     * `verifiedMethodId`. It never holds a password, a code or a code's hash
+     * (the device stage keeps its code hash under `DEVICE_CODE_KEY`). A
+     * pending login stored before stages existed has no `stage`; read it with
+     * getTwoFactorStage().
      */
     struct function getPendingTwoFactor() {
 
@@ -344,13 +363,15 @@ component
     /**
      * clearPendingTwoFactor
      *
-     * Removes the pending login, if any, and the set-up step held for it.
+     * Removes the pending login, if any, and the set-up step or device code
+     * held for it.
      */
     void function clearPendingTwoFactor() {
         getPendingStorage().delete( variables.PENDING_TWO_FACTOR_KEY );
-        // The built-in set-up page's step belongs to the pending login and ends with it
-        // (finish, logout, expiry, a new password).
+        // The built-in set-up page's step and the device code belong to the pending
+        // login and end with it (finish, logout, expiry, a new password).
         getPendingStorage().delete( variables.ENROLMENT_STEP_KEY );
+        getPendingStorage().delete( variables.DEVICE_CODE_KEY );
     }
 
 
@@ -371,20 +392,22 @@ component
 
 
     /**
-     * challengeIfTwoFactorRequired
+     * challengeIfSecondStepRequired
      *
-     * The pre-check `authenticate()` runs when a provider is configured. When
-     * the password is right and `startTwoFactorIfRequired()` stores a pending
-     * login, it throws `twoFactorRequired`.
+     * The pre-check `authenticate()` runs when a two-factor provider is
+     * configured or device verification is on. When the password is right and
+     * `startTwoFactorIfRequired()` stores a pending login, it throws
+     * `twoFactorRequired`. Otherwise, when `startDeviceVerificationIfRequired()`
+     * stores one, it throws `deviceVerificationRequired`.
      *
      * In every other case it returns quietly and `authenticate()` carries on
      * with cbAuth as usual, so wrong passwords, denied users and users without
-     * 2FA behave exactly as they do with no provider.
+     * a second step behave exactly as they do with both features off.
      *
      * @username The submitted username.
      * @password The supplied password.
      */
-    private void function challengeIfTwoFactorRequired( required string username, required string password ) {
+    private void function challengeIfSecondStepRequired( required string username, required string password ) {
 
         var userService = getUserService();
 
@@ -394,15 +417,20 @@ component
 
         var user = userService.retrieveUserByUsername( arguments.username );
 
-        if ( !startTwoFactorIfRequired( user, { "via" : "password" } ) ) {
-            return;
+        // Bare types on purpose: `catch( twoFactorRequired e )` would not match a dotted one.
+        if ( startTwoFactorIfRequired( user, { "via" : "password" } ) ) {
+            throw(
+                type    = "twoFactorRequired",
+                message = "A second login step is required."
+            );
         }
 
-        // A bare type on purpose: `catch( twoFactorRequired e )` would not match a dotted one.
-        throw(
-            type    = "twoFactorRequired",
-            message = "A second login step is required."
-        );
+        if ( startDeviceVerificationIfRequired( user, { "via" : "password" } ) ) {
+            throw(
+                type    = "deviceVerificationRequired",
+                message = "A sign-in code was sent to verify this device."
+            );
+        }
 
     }
 
@@ -450,13 +478,54 @@ component
             return false;
         }
 
+        var keys = {
+            "methodId"  : methods.len() ? methods[ 1 ].id : "",
+            "expiresAt" : epochSeconds() + settings.twoFactor.pendingSeconds
+        };
+
+        if ( enrolOnly ) {
+            // No code is owed: the provider decided the first step is proof enough
+            // (see ITwoFactorEnrolment). Go straight to set-up.
+            keys.append( enrolmentStage( "" ) );
+        } else if ( methods[ 1 ].delivered ) {
+            keys.sendFailed = !sendTwoFactorCode( arguments.user, methods[ 1 ].id );
+        }
+
+        storePendingLogin( arguments.user, via, arguments.context, keys );
+
+        return true;
+
+    }
+
+
+    /**
+     * storePendingLogin
+     *
+     * Stores a new pending login for a user who passed the first step,
+     * replacing any older one and the set-up step or device code held for it.
+     * Every way into a pending login (two-factor, required set-up, device
+     * verification) ends here, so its base keys are built in one place.
+     *
+     * @user    The user who passed the first step.
+     * @via     The way in ("password", "sso").
+     * @context The caller's context: `target` and `rememberMe` are kept.
+     * @keys    Keys that override the defaults: `stage`, `expiresAt`, `methodId`,
+     *          `sendFailed`, and the enrol stage's keys.
+     */
+    private void function storePendingLogin(
+        required any user,
+        required string via,
+        required struct context,
+        required struct keys
+    ) {
+
         // Simple values only, so the struct survives any session storage backend.
         var pending = {
             "userId"     : arguments.user.getId(),
-            "via"        : via,
+            "via"        : arguments.via,
             "expiresAt"  : epochSeconds() + settings.twoFactor.pendingSeconds,
             "stage"      : variables.STAGE_CODE,
-            "methodId"   : methods.len() ? methods[ 1 ].id : "",
+            "methodId"   : "",
             "rememberMe" : (
                 settings.rememberMe.enabled &&
                 arguments.context.keyExists( "rememberMe" ) &&
@@ -467,19 +536,12 @@ component
             "sendFailed" : false
         };
 
-        if ( enrolOnly ) {
-            // No code is owed: the provider decided the first step is proof enough
-            // (see ITwoFactorEnrolment). Go straight to set-up.
-            pending.append( enrolmentStage( "" ) );
-        } else if ( methods[ 1 ].delivered ) {
-            pending.sendFailed = !sendTwoFactorCode( arguments.user, methods[ 1 ].id );
-        }
+        pending.append( arguments.keys );
 
-        // A new first step replaces any older pending login, and its set-up step.
+        // A new first step replaces any older pending login, and its set-up step or code.
         getPendingStorage().delete( variables.ENROLMENT_STEP_KEY );
+        getPendingStorage().delete( variables.DEVICE_CODE_KEY );
         getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
-
-        return true;
 
     }
 
@@ -487,17 +549,28 @@ component
     /**
      * getTwoFactorStage
      *
-     * Returns the stage of a pending login: "code" or "enrol". A pending login
-     * stored before stages existed has none and is read as "code".
+     * Returns the stage of a pending login: "code", "enrol" or "device". A
+     * pending login stored before stages existed has none and is read as
+     * "code", as is any unknown value.
      *
      * @pending The struct getPendingTwoFactor() returned.
      */
     string function getTwoFactorStage( required struct pending ) {
-        return (
-            arguments.pending.keyExists( "stage" ) &&
-            isSimpleValue( arguments.pending.stage ) &&
-            arguments.pending.stage == variables.STAGE_ENROL
-        ) ? variables.STAGE_ENROL : variables.STAGE_CODE;
+
+        if ( !arguments.pending.keyExists( "stage" ) || !isSimpleValue( arguments.pending.stage ) ) {
+            return variables.STAGE_CODE;
+        }
+
+        if ( arguments.pending.stage == variables.STAGE_ENROL ) {
+            return variables.STAGE_ENROL;
+        }
+
+        if ( arguments.pending.stage == variables.STAGE_DEVICE ) {
+            return variables.STAGE_DEVICE;
+        }
+
+        return variables.STAGE_CODE;
+
     }
 
 
@@ -676,7 +749,9 @@ component
 
         var pending = getPendingTwoFactor();
 
-        if ( pending.isEmpty() ) {
+        // Only a two-factor code leads to set-up. A device sign-in code proves the
+        // inbox, not a second factor, so it must never open the set-up page.
+        if ( pending.isEmpty() || getTwoFactorStage( pending ) != variables.STAGE_CODE ) {
             return;
         }
 
@@ -1249,6 +1324,332 @@ component
      */
     private void function throwTwoFactorUnavailable() {
         throw( type = "twoFactorUnavailable", message = "The two-factor provider failed." );
+    }
+
+
+    /**
+     * startDeviceVerificationIfRequired
+     *
+     * Starts device verification for a user who passed the password step and
+     * has no second step (the caller checked two-factor first). When the
+     * feature is on, the host allows the user, and this browser is not a known
+     * device for them, it emails a sign-in code, stores a pending login in the
+     * device stage and returns true. The caller relocates to the code page;
+     * nobody is logged in.
+     *
+     * Returns false in every other case, and the caller logs the user in as
+     * usual. A denied user returns false before any email, so the caller's own
+     * `canAuthenticate()` check refuses them.
+     *
+     * FAILS OPEN when the code cannot be sent (the mailer reports an error or
+     * throws, or the username is not an email address): an error is logged, an
+     * audit row written, and false returned, so a broken mailer cannot lock
+     * every user out. FAILS CLOSED when the user was sent too many codes:
+     * `deviceCodeLimited` is thrown. Letting them in would turn the send cap
+     * into a way around the check.
+     *
+     * @user    The user who passed the password step.
+     * @context `via` names the first step; `target` and `rememberMe` are
+     *          carried to the end of the code step.
+     */
+    boolean function startDeviceVerificationIfRequired( required any user, struct context = {} ) {
+
+        if ( !deviceVerification.isEnabled() || !arguments.user.canAuthenticate() ) {
+            return false;
+        }
+
+        if ( deviceVerification.isKnownDevice( arguments.user ) ) {
+            return false;
+        }
+
+        if ( !isValid( "email", arguments.user.getUsername() ) ) {
+            failDeviceCheckOpen( arguments.user, "the username is not an email address" );
+            return false;
+        }
+
+        if ( !deviceVerification.allowSend( arguments.user ) ) {
+            // A bare type on purpose, like twoFactorRequired.
+            throw(
+                type    = "deviceCodeLimited",
+                message = "Too many sign-in codes were sent to this user."
+            );
+        }
+
+        var code = deviceVerification.newCode();
+
+        if ( !sendDeviceCode( arguments.user, code.code ) ) {
+            failDeviceCheckOpen( arguments.user, "the code email could not be sent" );
+            return false;
+        }
+
+        // Stored only after the email went out, so a failed send leaves no pending login.
+        storePendingLogin(
+            arguments.user,
+            ( arguments.context.keyExists( "via" ) && isSimpleValue( arguments.context.via ) && len( arguments.context.via ) ) ? arguments.context.via : "password",
+            arguments.context,
+            {
+                "stage"     : variables.STAGE_DEVICE,
+                "expiresAt" : epochSeconds() + deviceVerification.getCodeSeconds()
+            }
+        );
+
+        holdDeviceCode( code.hash );
+
+        return true;
+
+    }
+
+
+    /**
+     * verifyDeviceCode
+     *
+     * Checks a sign-in code against the pending login in the device stage.
+     * Returns `{ result, user, pending }`, where `result` is:
+     *
+     * | result      | meaning                                                         |
+     * | ----------- | --------------------------------------------------------------- |
+     * | `ok`        | the code is right; it is deleted, so it works once              |
+     * | `wrong`     | the code is wrong; tries remain                                 |
+     * | `exhausted` | the code is wrong and it was the last try; the pending login ended |
+     * | `missing`   | nothing to verify (no, expired or another stage's pending login, or the user is gone) |
+     *
+     * Every call counts as a try, written BEFORE the comparison and under a
+     * lock per user, so parallel guesses cannot share one count. Logging the
+     * user in is the caller's job (`completeLogin()`), as are announcements.
+     *
+     * @code The submitted code.
+     */
+    struct function verifyDeviceCode( required string code ) {
+
+        var outcome = { "result" : "missing", "user" : "", "pending" : {} };
+        var pending = getPendingTwoFactor();
+
+        if ( pending.isEmpty() || getTwoFactorStage( pending ) != variables.STAGE_DEVICE ) {
+            return outcome;
+        }
+
+        var user = getPendingTwoFactorUser( pending );
+
+        if ( !user.isLoaded() ) {
+            clearPendingTwoFactor();
+            return outcome;
+        }
+
+        outcome.user    = user;
+        outcome.pending = pending;
+
+        var codeHash = deviceVerification.hashSignInCode( trim( arguments.code ) );
+
+        // No return inside the lock: engines differ on leaving a lock body early.
+        lock name="cblogin-device-code-#pending.userId#" type="exclusive" timeout="5" {
+
+            var held = getPendingStorage().get( variables.DEVICE_CODE_KEY, {} );
+
+            if ( isNull( held ) || !isStruct( held ) || !held.keyExists( "codeHash" ) || !held.keyExists( "attempts" ) || !isNumeric( held.attempts ) ) {
+                clearPendingTwoFactor();
+                outcome.user = "";
+            } else {
+
+                // Count the try first: a crash or a parallel request can never skip it.
+                held.attempts = held.attempts + 1;
+                getPendingStorage().set( variables.DEVICE_CODE_KEY, held );
+
+                if ( compare( held.codeHash, codeHash ) == 0 ) {
+                    // Single use: gone before the login is even finished.
+                    getPendingStorage().delete( variables.DEVICE_CODE_KEY );
+                    outcome.result = "ok";
+                } else if ( held.attempts >= variables.DEVICE_CODE_ATTEMPTS ) {
+                    clearPendingTwoFactor();
+                    outcome.result = "exhausted";
+                } else {
+                    outcome.result = "wrong";
+                }
+
+            }
+
+        }
+
+        return outcome;
+
+    }
+
+
+    /**
+     * resendDeviceCode
+     *
+     * Emails a new sign-in code for the pending login in the device stage. The
+     * new code replaces the old one, gets the full number of tries, and the
+     * pending login gets a fresh `deviceVerification.codeMinutes`. Returns:
+     *
+     * - `sent`: a new code is on its way.
+     * - `limited`: the user was sent too many codes; nothing was sent.
+     * - `failed`: the email could not be sent. The pending login stays, so the
+     *   user can try again; a failed resend never lets anyone in.
+     * - `missing`: there is no pending login in the device stage.
+     */
+    string function resendDeviceCode() {
+
+        var pending = getPendingTwoFactor();
+
+        if ( pending.isEmpty() || getTwoFactorStage( pending ) != variables.STAGE_DEVICE ) {
+            return "missing";
+        }
+
+        var user = getPendingTwoFactorUser( pending );
+
+        if ( !user.isLoaded() || !user.canAuthenticate() ) {
+            clearPendingTwoFactor();
+            return "missing";
+        }
+
+        if ( !deviceVerification.allowSend( user ) ) {
+            return "limited";
+        }
+
+        var code = deviceVerification.newCode();
+
+        if ( !sendDeviceCode( user, code.code ) ) {
+            return "failed";
+        }
+
+        holdDeviceCode( code.hash );
+
+        // The expiry is not in the editable allowlist, so it is written here.
+        pending.expiresAt = epochSeconds() + deviceVerification.getCodeSeconds();
+        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
+
+        return "sent";
+
+    }
+
+
+    /**
+     * revokeKnownDevices
+     *
+     * The one place known devices are revoked: removes every known device of
+     * this user through the store's `revokeAll()`, so their next sign-in from
+     * any browser asks for a code. The module calls it after a password reset.
+     * A host's own password-change screen should call it too.
+     *
+     * Does nothing and returns false when no store is configured. Returns
+     * false and logs an error when the store fails: by then the password is
+     * already saved, so the caller must not undo it. Returns true when the
+     * devices were revoked. Writes no audit row; the caller does.
+     *
+     * @user The user whose devices are revoked.
+     */
+    boolean function revokeKnownDevices( required any user ) {
+
+        // Revoke whenever a store is set, even with the feature switched off for now,
+        // so turning it back on cannot bring back a device from before the change.
+        if ( !len( trim( settings.deviceVerification.store ) ) ) {
+            return false;
+        }
+
+        try {
+            deviceVerification.revokeAll( arguments.user );
+            return true;
+        } catch ( any e ) {
+            logger.error(
+                "login: could not revoke the known devices of '#arguments.user.getUsername()#' after a password change. Cause: #e.type# - #e.message#",
+                e
+            );
+            return false;
+        }
+
+    }
+
+
+    /**
+     * getDeviceCodeAddress
+     *
+     * Returns the address a pending login's sign-in code went to, partly
+     * hidden for the code page (`d•••@example.com`).
+     *
+     * @user The pending login's user.
+     */
+    string function getDeviceCodeAddress( required any user ) {
+        return deviceVerification.maskEmail( arguments.user.getUsername() );
+    }
+
+
+    /**
+     * sendDeviceCode
+     *
+     * Emails a sign-in code to the user's username (the module's address for
+     * the user, as for password resets). Returns false when the mailer reports
+     * an error or throws. The code never reaches a log line.
+     *
+     * @user The user the code is for.
+     * @code The 6-digit code.
+     */
+    private boolean function sendDeviceCode( required any user, required string code ) {
+
+        try {
+
+            var emailBody = renderEmailBody( settings.views.emailDeviceCode, {
+                user    = arguments.user,
+                code    = arguments.code,
+                minutes = settings.deviceVerification.codeMinutes
+            } );
+
+            var email = getMailService().newMail(
+                to      = arguments.user.getUsername(),
+                from    = settings.email.from,
+                subject = settings.deviceVerification.emailSubject,
+                type    = settings.email.type,
+                body    = emailBody
+            );
+
+            return logMailResult( getMailService().send( email ), "sign-in code email to #arguments.user.getUsername()#" );
+
+        } catch ( any e ) {
+            logger.error(
+                "login: the sign-in code email to '#arguments.user.getUsername()#' could not be sent. Cause: #e.type# - #e.message#",
+                e
+            );
+            return false;
+        }
+
+    }
+
+
+    /**
+     * holdDeviceCode
+     *
+     * Keeps a new sign-in code's hash for the pending login, with no tries used.
+     *
+     * @codeHash The code's hash from `DeviceVerification.newCode()`.
+     */
+    private void function holdDeviceCode( required string codeHash ) {
+        getPendingStorage().set( variables.DEVICE_CODE_KEY, {
+            "codeHash" : arguments.codeHash,
+            "attempts" : 0
+        } );
+    }
+
+
+    /**
+     * failDeviceCheckOpen
+     *
+     * Lets a sign-in through without a device check because the code could
+     * not be sent: logs an error and writes an audit row that does not count
+     * toward throttling. The row holds no code.
+     *
+     * @user   The user who is let in.
+     * @reason Why the check was skipped.
+     */
+    private void function failDeviceCheckOpen( required any user, required string reason ) {
+
+        logger.error( "login: device verification was skipped for '#arguments.user.getUsername()#' because #arguments.reason#; the sign-in continues without a code." );
+
+        createAttempt(
+            username = arguments.user.getUsername(),
+            success  = true,
+            event    = getRequestContext().getCurrentEvent(),
+            message  = "Device check skipped: #arguments.reason#"
+        );
+
     }
 
 
@@ -2129,7 +2530,7 @@ component
         } );
 
         // Build and send the password reset email.
-        var email = mailService.newMail(
+        var email = getMailService().newMail(
             to = arguments.emailAddress,
             from = settings.email.from,
             subject = settings.reset.emailSubject,
@@ -2137,7 +2538,7 @@ component
             body = emailBody
         );
 
-        logMailResult( mailService.send( email ), "password reset email to #arguments.emailAddress#" );
+        logMailResult( getMailService().send( email ), "password reset email to #arguments.emailAddress#" );
 
     }
 
@@ -2253,7 +2654,7 @@ component
         } );
 
         // Build and send the password-change confirmation.
-        var email = mailService.newMail(
+        var email = getMailService().newMail(
             to = arguments.emailAddress,
             from = settings.email.from,
             subject = settings.update.emailSubject,
@@ -2261,7 +2662,7 @@ component
             body = emailBody
         );
 
-        logMailResult( mailService.send( email ), "password updated confirmation to #arguments.emailAddress#" );
+        logMailResult( getMailService().send( email ), "password updated confirmation to #arguments.emailAddress#" );
 
     }
 
@@ -2296,12 +2697,13 @@ component
     /**
      * logMailResult
      *
-     * Writes cbMailServices send failures to the application log.
+     * Writes cbMailServices send failures to the application log, and returns
+     * true when the email was sent without errors.
      *
-     * @mailResult The Mail bean returned by mailService.send().
+     * @mailResult The Mail bean returned by the mail service's send().
      * @context    Short description of which email this was, for the log line.
      */
-    private void function logMailResult( required any mailResult, required string context ) {
+    private boolean function logMailResult( required any mailResult, required string context ) {
 
         if ( arguments.mailResult.hasErrors() ) {
             writeLog(
@@ -2309,7 +2711,10 @@ component
                 type = "error",
                 log  = "application"
             );
+            return false;
         }
+
+        return true;
 
     }
 
@@ -3222,6 +3627,17 @@ component
             throw( "No authenticationService defined in module settings" );
         }
         return wirebox.getInstance( settings.authenticationService );
+    }
+
+    /**
+     * getMailService
+     *
+     * Returns the mail service named in `settings.mailService` (cbMailServices'
+     * `mailService@cbmailservices` by default). Looked up on each send, so a
+     * changed setting takes effect without a reinit.
+     */
+    private any function getMailService() {
+        return wirebox.getInstance( settings.mailService );
     }
 
     /**

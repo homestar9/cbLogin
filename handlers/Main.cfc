@@ -159,24 +159,45 @@ component
                 // here would throttle every honest two-factor user.
                 announceAttempt = false;
 
-                // Carry the return target (already made safe by resolveTarget()) and
-                // the remember-me choice to the end of the second step.
-                loginService.updatePendingTwoFactor( {
-                    "target"     : rc.target,
-                    "rememberMe" : ( settings.rememberMe.enabled && isBoolean( rc.rememberMe ) && rc.rememberMe ) ? true : false
-                } );
-
-                // Leave a trace that does not count toward throttling. A correct
-                // password that never gets a code is worth seeing in the audit log.
-                loginService.createAttempt(
-                    username = rc.username,
-                    success  = true,
-                    event    = event.getCurrentEvent(),
-                    message  = "Password accepted, two-factor #twoFactorStep()# required"
+                holdPendingLogin(
+                    event        = event,
+                    rc           = rc,
+                    auditMessage = "Password accepted, two-factor #twoFactorStep()# required",
+                    nextEvent    = "#prc.entryPoint#.two-factor."
                 );
 
-                // Built the same way the views build module links (see main/_form.cfm).
-                relocate( event = "#prc.entryPoint#.two-factor." );
+            } catch( deviceVerificationRequired e ) {
+
+                // The same hold as above: a sign-in code was emailed for a browser this
+                // user has not used before. Not announced, for the same reason: on the
+                // day the feature is turned on, every user is on a new device.
+                announceAttempt = false;
+
+                holdPendingLogin(
+                    event        = event,
+                    rc           = rc,
+                    auditMessage = "Password accepted, new device code sent",
+                    nextEvent    = "#prc.entryPoint#.device."
+                );
+
+            } catch( deviceCodeLimited e ) {
+
+                // The store's per-user send cap was reached. Refused: letting the user in
+                // would make the cap a way around the check. Not announced, but the failed
+                // audit row counts toward the IP throttle, as every non-success does.
+                announceAttempt = false;
+
+                loginService.createAttempt(
+                    username = rc.username,
+                    success  = false,
+                    event    = event.getCurrentEvent(),
+                    message  = "Password accepted, new device code refused: too many codes sent"
+                );
+
+                cbMessagebox().setMessage(
+                    type    = "error",
+                    message = "Too many sign-in codes were sent. Please try again later."
+                );
 
             } catch( twoFactorUnavailable e ) {
 
@@ -215,6 +236,48 @@ component
             }
 
         }
+
+    }
+
+
+    /**
+     * holdPendingLogin
+     *
+     * Finishes a submit whose password was right but which owes one more step
+     * (a two-factor code or set-up, or a device sign-in code): keeps the
+     * return target and the remember-me choice on the pending login, writes
+     * one audit row that does not count toward throttling, and relocates to
+     * the step's page. A correct password that never gets its code is worth
+     * seeing in the audit log.
+     *
+     * @event        The current request context.
+     * @rc           The request collection.
+     * @auditMessage The audit row's message. Names the step, so a device check
+     *               is never written down as two-factor.
+     * @nextEvent    The event of the step's page.
+     */
+    private void function holdPendingLogin(
+        required any event,
+        required struct rc,
+        required string auditMessage,
+        required string nextEvent
+    ) {
+
+        // The return target was already made safe by resolveTarget().
+        loginService.updatePendingTwoFactor( {
+            "target"     : arguments.rc.target,
+            "rememberMe" : ( settings.rememberMe.enabled && isBoolean( arguments.rc.rememberMe ) && arguments.rc.rememberMe ) ? true : false
+        } );
+
+        loginService.createAttempt(
+            username = arguments.rc.username,
+            success  = true,
+            event    = arguments.event.getCurrentEvent(),
+            message  = arguments.auditMessage
+        );
+
+        // Built the same way the views build module links (see main/_form.cfm).
+        relocate( event = arguments.nextEvent );
 
     }
 

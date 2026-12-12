@@ -127,6 +127,13 @@
                 sso = {
                     provider = "MockSsoProvider@cblogin"
                 },
+                // Off, so the other specs sign in without a code. DeviceChecksTest and
+                // /main/browserDeviceCheck switch it on and back. The in-memory store
+                // forgets every device on a restart or a reinit.
+                deviceVerification = {
+                    enabled = false,
+                    store   = "MockDeviceStore@cblogin"
+                },
                 errors = {
                     onInvalidRoute = "main.notFound" 
                 }

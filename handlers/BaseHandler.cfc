@@ -342,6 +342,18 @@ component {
 
 
     /**
+     * relocateToDeviceCheck
+     *
+     * Sends the browser to the code page of device verification.
+     *
+     * @prc The private request collection.
+     */
+    private void function relocateToDeviceCheck( required struct prc ) {
+        relocate( event = "#arguments.prc.entryPoint#.device." );
+    }
+
+
+    /**
      * relocateToLogin
      *
      * Sends the browser back to the password form.

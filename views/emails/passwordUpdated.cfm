@@ -3,7 +3,7 @@
     <!--- getDisplayName() may be empty per the ILoginUser contract, so fall back to a generic greeting. --->
     <cfset displayName = args.user.getDisplayName()>
 
-    <h1>Hello<cfif len( displayName )> #displayName#</cfif>,</h1>
+    <h1>Hello<cfif len( displayName )> #encodeForHtml( displayName )#</cfif>,</h1>
     <p>This is a confirmation that the password for your account was just changed.</p>
 
     <!-- Sub copy -->

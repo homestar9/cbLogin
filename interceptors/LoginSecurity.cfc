@@ -13,6 +13,7 @@ component
     property name="settings" inject="coldbox:modulesettings:cblogin";
     property name="logger" inject="logbox:logger:{this}";
     property name="loginService" inject="LoginService@cblogin";
+    property name="deviceVerification" inject="DeviceVerification@cblogin";
 
 
     /**
@@ -54,6 +55,14 @@ component
      * @prc    The private request collection.
      */
     function onLoginSecurityCheck( event, data, buffer, rc, prc ) {
+
+        // With device verification on, a missing or broken store setting throws
+        // login.MissingDeviceStore here, on the first login request, the way a
+        // missing audit service does. Outside any catch, so it cannot be swallowed
+        // by the sign-in's fail-open paths.
+        if ( deviceVerification.isEnabled() ) {
+            deviceVerification.getStore();
+        }
 
         // With IP blocking disabled, existing block rows are ignored too, so turning
         // the setting off stops every 403 rather than only new blocks.

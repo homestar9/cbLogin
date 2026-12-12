@@ -1,6 +1,6 @@
 # AGENTS.md: models/
 
-Rules for `LoginService.cfc` and `AccentPalette.cfc`. Extends the root [AGENTS.md](../AGENTS.md). `LoginService` is a WireBox singleton, so reinit (`?fwreinit=1`) after editing it, before trusting an integration spec.
+Rules for `LoginService.cfc`, `DeviceVerification.cfc` and `AccentPalette.cfc`. Extends the root [AGENTS.md](../AGENTS.md). `LoginService` is a WireBox singleton, so reinit (`?fwreinit=1`) after editing it, before trusting an integration spec.
 
 ## Redirect target: `resolveRedirectTarget( target, allowedHosts, fallback )`
 
@@ -36,6 +36,7 @@ ColdBox builds absolute links from `X-Forwarded-Host` or `CGI.HTTP_HOST`, and a 
 - `buildLink()`'s `baseURL` argument is ignored by ColdBox. Passing it is not a substitute.
 - An invalid `linkBaseUrl` throws `login.InvalidLinkBaseUrl`. Never fall back to the request host.
 - Never put the reset link or key in `onPasswordResetAttempt` data. Every listener and audit backend would receive a live key.
+- Send every email through `getMailService()`, which reads `settings.mailService` on each send. Unit specs stub `getMailService()`; integration specs point the setting at the harness's `CapturingMailService`.
 
 ## Client IP: `getIpAddress()` and `resolveClientIp()`
 
@@ -72,18 +73,18 @@ Other modules call it to render their own events under the login layout (recipe 
 
 The module owns the step between "password accepted" and "logged in". The host's `ITwoFactorProvider` owns codes, delivery, storage and enrolment. Host-facing behavior is in `docs/configuration.md` ("Two-factor authentication").
 
-- `challengeIfTwoFactorRequired()` runs BEFORE cbAuth's `authenticate()`, and only when a provider is set. Never call cbAuth's `authenticate()` for a user who still owes a code: it ends in `login()`, so a parallel request would be authenticated and `postLogin` would fire.
+- `challengeIfSecondStepRequired()` runs BEFORE cbAuth's `authenticate()`, and only when a two-factor provider is set or device verification is on. Never call cbAuth's `authenticate()` for a user who still owes a code: it ends in `login()`, so a parallel request would be authenticated and `postLogin` would fire.
 - A broken provider FAILS CLOSED (`twoFactorUnavailable`). Treating an error as "no methods" silently turns 2FA off. One malformed method also refuses the login.
-- The pending login lives in `SessionStorage@cbauth` under `PENDING_TWO_FACTOR_KEY`: `{ userId, via, expiresAt, stage, methodId, rememberMe, target, sendFailed }`, plus `enrolmentId` and `verifiedMethodId` in the enrol stage. Simple values only, with the expiry in epoch seconds, so any storage backend keeps it.
+- The pending login lives in `SessionStorage@cbauth` under `PENDING_TWO_FACTOR_KEY`: `{ userId, via, expiresAt, stage, methodId, rememberMe, target, sendFailed }`, plus `enrolmentId` and `verifiedMethodId` in the enrol stage. Simple values only, with the expiry in epoch seconds, so any storage backend keeps it. Build a new one only through `storePendingLogin()`. Device verification uses it too, in stage `device` (see "Device verification").
 - `updatePendingTwoFactor()` changes only the keys in `PENDING_TWO_FACTOR_EDITABLE`. Keep it an allowlist: a denylist would let a new key such as `stage` be set by a handler.
 - Keep no attempt or send counters. A session counter resets when the password is posted again. Per-user lockout and send caps are provider duties, checked by `ITwoFactorProviderComplianceTest`.
 - Reload the pending user with `getUserService().retrieveUserById()`. `getUserById()` declares a numeric id and throws on BoxLang for string ids.
 
-`startTwoFactorIfRequired( user, context )` stores the pending login and returns true, or returns false (no provider, a denied user, no methods and no required set-up). `challengeIfTwoFactorRequired()` and `Sso.callback` both call it; only the password path throws `twoFactorRequired`.
+`startTwoFactorIfRequired( user, context )` stores the pending login and returns true, or returns false (no provider, a denied user, no methods and no required set-up). `challengeIfSecondStepRequired()` and `Sso.callback` both call it; only the password path throws `twoFactorRequired`.
 
 ### Required set-up at login (stages)
 
-A pending login is in stage `code` (`STAGE_CODE`, also when `stage` is missing, so logins stored before 4.2 still work) or `enrol` (`STAGE_ENROL`). Read it with `getTwoFactorStage()`.
+A pending login is in stage `code` (`STAGE_CODE`, also when `stage` is missing or unknown, so logins stored before 4.2 still work), `enrol` (`STAGE_ENROL`) or `device` (`STAGE_DEVICE`, device verification). Read it with `getTwoFactorStage()`, and give every page that reads a stage a branch for each: a device sign-in on a two-factor page relocates to `/login/device/`, never into the provider. `beginTwoFactorEnrolment()` accepts only stage `code`.
 
 - `getTwoFactorEnrolmentPage()` is the switch: "event" when `twoFactor.enrolment.event` is set, "builtin" when `enabled` is true and the provider has the three `ITwoFactorEnrolmentSteps` methods, else "". When on, `requiresTwoFactorEnrolment()` calls the provider's `requiresEnrolment()` unconditionally and FAILS CLOSED on a missing method, a throw, or anything but true/false. Never detect `requiresEnrolment()` by duck typing: a misnamed method would silently turn the requirement off.
 - The step methods are the one duck-typed check, on purpose (LOGIN-11): a missing one can only make the built-in page unusable, so set-up stays OFF and `warnOnce()` logs an error, also at boot through `auditTwoFactorEnrolment()` (ModuleConfig `afterAspectsLoad`). A provider that cannot be built answers "builtin", so the login fails closed at its next call.
@@ -96,6 +97,21 @@ A pending login is in stage `code` (`STAGE_CODE`, also when `stage` is missing, 
 - `finishTwoFactorEnrolment()` requires the enrol stage and a matching non-empty `enrolmentId`, checks `canAuthenticate()`, then requires `requiresEnrolment()` to be false before `completeLogin()`. It does not announce or relocate.
 
 `completeLogin( user, context )` is the single login ending for every new way in (passkeys, SSO). Each new way in gets its own handler, routes, `settings.<feature>.provider`, mock and compliance spec, and finishes here with its own `via` value. `ITwoFactorProvider.getMethods()` receives `via`, so a host can skip the second step for a way in that already had one. Passkeys (`via: "passkey"`) skip it in the module instead, because user verification is required. `completeLogin()` does not announce or relocate; the handler does. The password path for users without 2FA deliberately does not go through it.
+
+## Device verification
+
+The module owns the check, the code, the email and the known-device cookie; the host's `IDeviceStore` keeps known devices and counts code sends. Host-facing behavior is in `docs/configuration.md` ("Device verification"). It is a device check, never two-factor: no "two-factor" in page, email or audit text.
+
+- `DeviceVerification.cfc` is a leaf: cookie, store, codes, send cap, boot check. It never calls `LoginService`, so the two singletons never need each other. `LoginService` owns the pending login and the email.
+- `challengeIfSecondStepRequired()` checks the password once, then tries `startTwoFactorIfRequired()`, then `startDeviceVerificationIfRequired()`. Only `authenticate()` reaches it, so recall, passkeys and SSO never get a device code.
+- The pending login shares `PENDING_TWO_FACTOR_KEY` in stage `device` (`STAGE_DEVICE`), built by `storePendingLogin()`. The code's hash and try count live apart under `DEVICE_CODE_KEY`, so `getPendingTwoFactor()` never returns them. `clearPendingTwoFactor()` and `storePendingLogin()` delete it.
+- Order in `startDeviceVerificationIfRequired()`: `canAuthenticate()` before any email, then the known-device check, then the send cap, then the send, and only after a successful send the pending login. A denied user is never emailed.
+- The five tries are the one session counter the module keeps. It is allowed because it belongs to one code, and every new code costs a send that the STORE caps per user (`recordCodeSent()`); a session cap would reset when the password is posted again. `verifyDeviceCode()` writes the try BEFORE comparing, under a named lock per user, and deletes the hash on success so a code works once.
+- Failure direction: a failed first send FAILS OPEN (`failDeviceCheckOpen()`, error log + audit row). Past the cap FAILS CLOSED (`deviceCodeLimited`). A failed resend keeps the pending login and never lets anyone in. `isKnown()` throwing means unknown (ask for a code). `recordCodeSent()` throwing allows the send. `remember()` throwing finishes the login without a cookie. An empty or unbuildable store setting throws `login.MissingDeviceStore`, from `onLoginSecurityCheck`, outside any catch.
+- `rememberDevice()` always mints a new token. Never reuse the cookie already in the browser: a planted cookie, or one a reset revoked, would become trusted.
+- The cookie is written exactly as rememberMe writes its own (`cfcookie( attributeCollection )`, no `path` on Adobe), with `secure = true` always: behind a TLS proxy the request looks like plain http.
+- The code email has no link: anyone with the password can trigger it, and without `email.linkBaseUrl` a link would carry a forged host.
+- `revokeKnownDevices()` is the one home for revocation. It runs whenever a store is set, even with the feature off, and never throws.
 
 ## Passkeys
 

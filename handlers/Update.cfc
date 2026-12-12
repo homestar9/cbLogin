@@ -141,6 +141,18 @@ component
                 // Ask the host User to persist the new password.
                 prc.user.updatePassword( rc.newPassword );
 
+                // A new password ends every known device, so the next sign-in from any
+                // browser asks for a device code. The password is already saved, so a
+                // store failure is only logged (by revokeKnownDevices()).
+                if ( loginService.revokeKnownDevices( prc.user ) ) {
+                    loginService.createAttempt(
+                        username = rc.emailAddress,
+                        success  = true,
+                        event    = event.getCurrentEvent(),
+                        message  = "Known devices revoked after password change"
+                    );
+                }
+
                 // Notify audit and throttling listeners after the password is saved.
                 announce( "onPasswordUpdateAttempt", {
                     "emailAddress": rc.emailAddress,

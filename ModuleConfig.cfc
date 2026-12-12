@@ -55,7 +55,8 @@ component {
                 "onPasswordResetAttempt",
                 "onPasswordUpdateAttempt",
                 "onLogOut",
-                "onLoginLayoutHead"
+                "onLoginLayoutHead",
+                "onDeviceVerified"
 			]
 		};
 
@@ -91,9 +92,11 @@ component {
 	 * afterAspectsLoad
 	 *
 	 * Runs once the whole app, every module included, has loaded: the first moment a
-	 * host's two-factor provider (often in a module of its own) can be built. Logs an
-	 * error now when the built-in set-up page is on but the provider lacks its step
-	 * methods, instead of at the first held login. Never throws.
+	 * host's two-factor provider or device store (often in a module of its own) can be
+	 * built. Logs an error now, instead of at the first login, when the built-in set-up
+	 * page is on but the provider lacks its step methods, or when device verification
+	 * is on but cannot work. Never throws. Each check has its own try, so one failing
+	 * check cannot skip the other.
 	 *
 	 * @event         The request context.
 	 * @interceptData The interception data (unused).
@@ -101,6 +104,11 @@ component {
 	function afterAspectsLoad( event, interceptData ){
 		try {
 			wirebox.getInstance( "LoginService@cblogin" ).auditTwoFactorEnrolment();
+		} catch ( any e ) {
+			// A boot check must never stop the app from starting.
+		}
+		try {
+			wirebox.getInstance( "DeviceVerification@cblogin" ).auditConfiguration();
 		} catch ( any e ) {
 			// A boot check must never stop the app from starting.
 		}
@@ -150,7 +158,9 @@ component {
                 twoFactorIndex         = "twofactor/index",           // TwoFactor.index (the code page of the second login step)
                 twoFactorSetupIndex    = "twofactorsetup/index",      // TwoFactorSetup (the built-in set-up page of required set-up at login)
                 mainPasskey            = "main/_passkey",             // passkey button + sign-in form partial (rendered by main/index when passkeys are on)
-                mainSso                = "main/_sso"                  // "Sign in with ..." buttons (rendered by main/index when the SSO provider lists any)
+                mainSso                = "main/_sso",                 // "Sign in with ..." buttons (rendered by main/index when the SSO provider lists any)
+                deviceChecksIndex      = "devicechecks/index",        // DeviceChecks.index (the code page of device verification)
+                emailDeviceCode        = "emails/deviceCode"          // the sign-in code email of device verification
             },
             // Tier 3 theming. The standalone look is the Nocturne UI kit. The layout's <head>
             // renders these in this order (later wins):
@@ -225,6 +235,24 @@ component {
                     event          = "",
                     pendingSeconds = 600 // fixed window for the set-up page; never extended
                 }
+            },
+            // Device verification. After a correct password, a user with no second step
+            // (no two-factor methods) who signs in from a browser without a known-device
+            // cookie for them is emailed a 6-digit code. A right code logs them in and
+            // marks the browser as known. It is a device check, NOT two-factor login.
+            // Remember-me recall, passkeys and SSO never ask for it. The host's store
+            // keeps known devices and counts code sends. If the code email cannot be
+            // sent, the user is let in and an error is logged. See docs/configuration.md.
+            deviceVerification = {
+                enabled         = false,
+                store           = "",       // REQUIRED when enabled. WireBox name of a host component implementing cblogin.interfaces.IDeviceStore
+                rememberDays    = 365,      // how long the known-device cookie lasts
+                cookieName      = "cblogin_device",
+                codeMinutes     = 10,       // how long a sign-in code works
+                maxCodesPerHour = 5,        // codes one user can be sent per hour; past it, the sign-in is refused until the hour passes
+                emailSubject    = "Your sign-in code",
+                header          = "Verify this device",
+                title           = "Verify device"
             },
             // Passkey sign-in (WebAuthn). The module owns the button, the challenge and the
             // sign-in route; the host's provider owns the WebAuthn checks and the stored

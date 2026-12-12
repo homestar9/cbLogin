@@ -26,13 +26,14 @@ Both columns are correct. Leave the right-hand column alone when you see it.
 
 ```
 ModuleConfig.cfc            settings (settingDefaults), WireBox bindings, interception points
-config/Router.cfc           /login, /login/reset, /login/update, /login/two-factor (+ /send, /finish, /setup), /login/passkey, /login/sso, /logout
-handlers/                   BaseHandler, Main, Reset, Update, TwoFactor, TwoFactorSetup, Passkeys, Sso, Logout, Errors, Widgets
+config/Router.cfc           /login, /login/reset, /login/update, /login/two-factor (+ /send, /finish, /setup), /login/device (+ /send), /login/passkey, /login/sso, /logout
+handlers/                   BaseHandler, Main, Reset, Update, TwoFactor, TwoFactorSetup, DeviceChecks, Passkeys, Sso, Logout, Errors, Widgets
 interceptors/LoginSecurity  the only interceptor: remember-me recall, throttling, audit writes
-interfaces/                 ILoginUser, ILoginAuditService, IHumanVerifier, ILoginThemeProvider, ITwoFactorProvider, ITwoFactorEnrolment, ITwoFactorEnrolmentSteps, IPasskeyProvider, ISsoProvider
+interfaces/                 ILoginUser, ILoginAuditService, IHumanVerifier, ILoginThemeProvider, ITwoFactorProvider, ITwoFactorEnrolment, ITwoFactorEnrolmentSteps, IPasskeyProvider, ISsoProvider, IDeviceStore
 models/LoginService.cfc     the orchestrator; every handler delegates here
+models/DeviceVerification.cfc  device verification: known-device cookie, codes, the IDeviceStore, send cap
 models/AccentPalette.cfc    styling.accent -> the kit's accent ramp
-models/testing/             mock verifier, theme, two-factor, passkey and SSO providers (specs only)
+models/testing/             mock verifier, theme, two-factor, passkey and SSO providers, device store (specs only)
 views/                      one folder per handler, one file per action, plus emails/ and shared/
 layouts/Main.cfm            the layout for every login page; prints prc.theme, decides nothing
 udf/                        parseRelocation and other helpers
@@ -66,7 +67,7 @@ A host MUST provide:
 - A User that implements `cblogin.interfaces.ILoginUser`. Its `canAuthenticate()` is the one gate applied to every way in, including remember-me recall.
 - A `cblogin.interfaces.ILoginAuditService`, named in `settings.auditService`. There is no default. `LoginService.getAuditService()` throws `login.MissingAuditService` on the first login request, not at boot.
 
-A host MAY set `security.humanVerifier`, `twoFactor.provider`, `twoFactor.enrolment.enabled`, `twoFactor.enrolment.event`, `themeProvider`, `email.linkBaseUrl`, `views.*` and `styling.*`. `docs/configuration.md` documents each one, including the interception points and their data shapes. Changing a data shape is a breaking change.
+A host MAY set `security.humanVerifier`, `twoFactor.provider`, `twoFactor.enrolment.enabled`, `twoFactor.enrolment.event`, `deviceVerification.*` (an `IDeviceStore` is then required), `themeProvider`, `email.linkBaseUrl`, `views.*` and `styling.*`. `docs/configuration.md` documents each one, including the interception points and their data shapes. Changing a data shape is a breaking change.
 
 Every host interface has a compliance spec in `test-harness/tests/specs/unit/interfaces/`. Hosts copy these, so a new interface ships with one.
 
@@ -74,7 +75,7 @@ Every host interface has a compliance spec in `test-harness/tests/specs/unit/int
 
 These apply everywhere in the repo.
 
-1. **The module stays thin.** It ships no CSRF or origin check, no method guard, no Content-Security-Policy, no audit backend, no human verifier, no two-factor provider and no attempt counters. Each was left out on purpose. A verb or origin problem is fixed in the separate OriginGuard module, which hosts opt into.
+1. **The module stays thin.** It ships no CSRF or origin check, no method guard, no Content-Security-Policy, no audit backend, no human verifier, no two-factor provider, no device store and no per-user attempt counters. Each was left out on purpose. (The one session counter is the device code's five tries; see `models/AGENTS.md`.) A verb or origin problem is fixed in the separate OriginGuard module, which hosts opt into.
 2. **Dependency boundaries.** Runtime: cbauth, mixr, cbmailservices, cbvalidation, cbmessagebox, and optional rememberMe. Never add to the module's `box.json`:
    - `qb` or `cbsecurity`. Both are test-only and live in `test-harness/box.json`. A host on Quick already carries qb, and a second nested copy confuses WireBox.
    - OriginGuard. Hosts opt in.
@@ -96,12 +97,14 @@ These apply everywhere in the repo.
    | Who a set-up page acts for during a pending login | `LoginService.getPendingEnrolment()` |
    | Which set-up page is in use (host, built-in, none) | `LoginService.getTwoFactorEnrolmentPage()` |
    | The human check | `BaseHandler.verifyHumanOrFail()` |
+   | Whether this browser is a known device | `DeviceVerification.isKnownDevice()` |
+   | Revoking known devices | `LoginService.revokeKnownDevices()` |
 
 5. **The module serves all of its own assets.** No CDN tag, no third-party URL, no inline `<script>`. Hosts rely on the login pages working under `default-src 'self'`.
 6. **Write a prefixed CSS class in full**: `#p#-name` in CFML, `cls( "name" )` in JS. PurgeCSS reads text, so a class built from a variable is deleted from the shipped CSS. The build fails on other forms.
-7. **Failure direction is deliberate.** A broken theme provider or remember-me service is logged and skipped, so nobody is locked out. A broken two-factor provider refuses the login, because skipping it would silently turn 2FA off.
+7. **Failure direction is deliberate.** A broken theme provider or remember-me service is logged and skipped, so nobody is locked out. A broken two-factor provider refuses the login, because skipping it would silently turn 2FA off. Device verification lets the user in when the code email fails, asks for a code when the store fails, and refuses past the per-user send cap (details in `models/AGENTS.md`).
 8. **Everything except success is a failed attempt.** Only a successful login, password update, remember-me recall and logout count as successes. Everything else counts toward the IP throttle, including every password reset request.
-9. **Never reveal whether an account exists**, and never put a reset key or reset link in interception data or logs.
+9. **Never reveal whether an account exists**, and never put a reset key, a reset link, a device code or a known-device token in interception data or logs.
 10. **Use PRC for internal data and RC only for user input.** Validate every value read from RC.
 11. **Do not run `box run-script format` or `cfformat`.** The maintainer formats the code.
 
@@ -115,6 +118,7 @@ Supported: Adobe 2023 (baseline), Lucee 6, BoxLang 1. Code must behave the same 
 - Decide by the shape of a string before calling `isValid( "url", ... )`. Engines disagree on scheme-less paths.
 - Announce before `relocate()` and return after it. Engines differ on running `finally` after its abort.
 - Exception types caught by name are bare (`twoFactorRequired`). CFML matches dotted types from the left.
+- Never name a CFC method after a `java.lang.Object` method (`hashCode`, `equals`, `toString`). Adobe calls the CFC's version from Java, and WireBox fails to build it.
 
 ## Commands
 

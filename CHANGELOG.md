@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Device verification (LOGIN-12).** Set `deviceVerification.enabled = true`
+  and name an `IDeviceStore` in `deviceVerification.store`. After a correct
+  password, a user with no two-factor methods who signs in from a browser they
+  have not used before is emailed a 6-digit code at `/login/device/`. The right
+  code logs them in and sets a `HttpOnly; Secure; SameSite=Lax` known-device
+  cookie for `rememberDays` (365), so the next sign-in from that browser needs
+  the password only. Codes last `codeMinutes` (10), work once, allow five wrong
+  tries, and are capped at `maxCodesPerHour` (5) per user through the store.
+  Remember-me, passkeys and single sign-on are never asked. If the code email
+  cannot be sent, the user is let in and an error is logged. A password reset
+  revokes every known device; hosts call the new
+  `LoginService.revokeKnownDevices( user )` from their own password-change
+  screens. New interface `cblogin.interfaces.IDeviceStore` with
+  `IDeviceStoreComplianceTest`, new interception point `onDeviceVerified`
+  (`{ user, deviceId, ip }`), new view keys `views.deviceChecksIndex` and
+  `views.emailDeviceCode`, and a missing store throws
+  `login.MissingDeviceStore` on the first login request. It is a device check,
+  not two-factor login, and is never called two-factor. See "Device
+  verification" in `docs/configuration.md`.
+
+### Fixed
+
+- The `mailService` setting is now honored. The module used
+  `mailService@cbmailservices` whatever the setting said.
+- The password-changed email encodes the user's display name.
+
 ## [4.3.0] - 2026-12-11
 
 ### Added
