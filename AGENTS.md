@@ -45,6 +45,7 @@ interceptors/LoginSecurity  the only interceptor: remember-me recall, throttling
 interfaces/                 ILoginUser, ILoginAuditService, IHumanVerifier, ILoginThemeProvider, ITwoFactorProvider, ITwoFactorEnrolment, ITwoFactorEnrolmentSteps, IPasskeyProvider, ISsoProvider, IDeviceStore
 models/LoginService.cfc     the orchestrator; every handler delegates here
 models/DeviceVerification.cfc  device verification: known-device cookie, codes, the IDeviceStore, send cap
+models/PendingLogins.cfc    session state between first step and login: pending login, set-up step, device code, SSO, passkey challenges
 models/AccentPalette.cfc    styling.accent -> the kit's accent ramp
 models/testing/             mock verifier, theme, two-factor, passkey and SSO providers, device store (specs only)
 views/                      one folder per handler, one file per action, plus emails/ and shared/
@@ -62,7 +63,7 @@ Each directory file holds the rules for that directory. Claude Code loads one wh
 
 | Before you touch | Read |
 | --- | --- |
-| `models/` (redirect targets, email links, security headers, client IP, theme resolution, two-factor) | `models/AGENTS.md` |
+| `models/` (redirect targets, email links, security headers, client IP, theme resolution, two-factor, pending state) | `models/AGENTS.md` |
 | `handlers/`, `interceptors/`, `config/Router.cfc` (verbs, announcements, throttling, the code page) | `handlers/AGENTS.md` |
 | `views/` (kit markup, the `p` prefix, overrides, view keys) | `views/AGENTS.md` |
 | `layouts/` (what the layout may do, head order) | `layouts/AGENTS.md` |
@@ -108,6 +109,7 @@ These apply everywhere in the repo.
    | Layout setup for any page | `LoginService.applyLayout()` |
    | Finishing any login (password, recall, 2FA, device code, passkey, SSO) | `LoginService.completeLogin()` |
    | Giving the session a new id | `LoginService.rotateSessionId()` |
+   | Ending all pending state (logout, every login) | `LoginService.clearPendingState()` |
    | Who a set-up page acts for during a pending login | `LoginService.getPendingEnrolment()` |
    | Which set-up page is in use (host, built-in, none) | `LoginService.getTwoFactorEnrolmentPage()` |
    | The human check | `BaseHandler.verifyHumanOrFail()` |

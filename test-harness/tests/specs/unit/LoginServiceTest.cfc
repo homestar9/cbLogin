@@ -65,7 +65,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     variables.mockStorage = createStub();
                     mockStorage.$( "set", mockStorage );
                     mockStorage.$( "delete", true );
-                    model.$( "getPendingStorage", mockStorage );
+                    variables.pendingLogins = usePendingLogins( model, mockStorage );
 
                     variables.user = createStub();
                     user.$( "canAuthenticate", true );
@@ -163,7 +163,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     // The harness turns required set-up at login on; these specs are about codes.
                     model.$( "hasTwoFactorEnrolment", false );
                     model.$( "getTwoFactorProvider", mockProvider );
-                    model.$( "getPendingStorage", mockStorage );
+                    variables.pendingLogins = usePendingLogins( model, mockStorage );
 
                     variables.user = createStub();
                     user.$( "canAuthenticate", true );
@@ -210,6 +210,24 @@ component extends="tests.resources.BaseUnitSpec" {
 
                     // A pending login is already a privilege: the enrol stage owes no code.
                     expect( model.$once( "rotateSessionId" ) ).toBeTrue();
+                } );
+
+                it( "clears the old pending login, THEN rotates the session id, THEN writes the new one", function() {
+                    // With cache-backed storage the old id's data is left behind, not moved.
+                    // Each callback records how many rotations had happened by then.
+                    var log = { "clears" : [], "writes" : [] };
+                    mockProvider.$( "getMethods", [ { id: "totp" } ] );
+                    mockStorage.$( "delete" ).$callback( function() { log.clears.append( model.$count( "rotateSessionId" ) ); return true; } );
+                    mockStorage.$( "set" ).$callback( function() { log.writes.append( model.$count( "rotateSessionId" ) ); return mockStorage; } );
+
+                    expect( function() {
+                        model.authenticate( "admin@domain.com", "adminPassword" );
+                    } ).toThrow( type = "twoFactorRequired" );
+
+                    expect( model.$once( "rotateSessionId" ) ).toBeTrue();
+                    expect( log.clears ).notToBeEmpty();
+                    expect( log.clears.every( function( count ) { return count == 0; } ) ).toBeTrue( "every clear must come before the rotation" );
+                    expect( log.writes ).toBe( [ 1 ], "the pending login is written after the rotation" );
                 } );
 
                 it( "keeps the context's target and remember-me choice on the pending login", function() {
@@ -349,8 +367,8 @@ component extends="tests.resources.BaseUnitSpec" {
                     model.$( "hasTwoFactorProvider", true );
                     model.$( "hasTwoFactorEnrolment", true );
                     model.$( "getTwoFactorProvider", mockProvider );
-                    model.$( "getPendingStorage", mockStorage );
-                    model.$( "epochSeconds", 1000 );
+                    variables.pendingLogins = usePendingLogins( model, mockStorage );
+                    pendingLogins.$( "epochSeconds", 1000 );
 
                     variables.user = createStub();
                     user.$( "canAuthenticate", true );
@@ -543,8 +561,8 @@ component extends="tests.resources.BaseUnitSpec" {
                     mockStorage.$( "delete", true );
 
                     model.$( "getTwoFactorProvider", mockProvider );
-                    model.$( "getPendingStorage", mockStorage );
-                    model.$( "epochSeconds", 1000 );
+                    variables.pendingLogins = usePendingLogins( model, mockStorage );
+                    pendingLogins.$( "epochSeconds", 1000 );
                 } );
 
                 it( "getTwoFactorMethods() fills in the defaults for each method", function() {

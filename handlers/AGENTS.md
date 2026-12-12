@@ -50,7 +50,7 @@ It runs on every `/login/` request, GET and POST, and stores the result of one `
 - A logged-in visitor on the code page has the pending login cleared, so a stale pending login for user A cannot replace user B's session.
 - Wrong set-up codes on the built-in page are neither announced nor audited: the provider's lockout covers them (as for a host page).
 - An accepted code that leads to set-up writes one `createAttempt( success: true )` row and announces nothing. A refused `finish` writes a failed audit row and announces nothing; only a finished set-up (success) or a denied user (failure) is announced.
-- `Logout.index` clears the pending 2FA and SSO state even when nobody is logged in. Host set-up pages use a logout form as "Cancel".
+- `Logout.index` clears the pending 2FA and SSO state (`clearPendingState()`) even when nobody is logged in. Handlers never inject `PendingLogins`; they go through `LoginService`. Host set-up pages use a logout form as "Cancel".
 
 ## Device verification
 

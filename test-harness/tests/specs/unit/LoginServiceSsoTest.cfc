@@ -54,7 +54,7 @@ component extends="tests.resources.BaseUnitSpec" {
                 user.$( "getUsername", "admin@domain.com" );
                 provider.$( "finish", user );
 
-                model.$( "getPendingStorage", mockStorage );
+                variables.pendingLogins = usePendingLogins( model, mockStorage );
                 model.$( "getSsoProvider", provider );
                 model.$( "hasSsoProvider", true );
             } );

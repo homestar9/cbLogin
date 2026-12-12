@@ -31,6 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Pending login state has one home (LOGIN-10).** The pending login, the
+  built-in set-up step, the device code, the single sign-on round trip and the
+  open passkey challenges moved out of `LoginService` into a new internal model,
+  `PendingLogins`. Nothing changes for hosts: every `LoginService` method keeps
+  its name and behavior. The new `LoginService.clearPendingState()` ends the
+  pending login and any single sign-on round trip in one call; the logout page
+  and every finished login use it. Open passkey challenges are kept, as before.
+
 - **Breaking: the password is checked once (LOGIN-13).** The module now checks
   the password itself, once, through your user service's
   `isValidCredentials()`. It no longer calls the `authenticate()` of the

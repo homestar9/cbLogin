@@ -90,6 +90,10 @@ beforeEach( function( currentSpec ) {
 } );
 ```
 
+### Pending state in `LoginService` specs
+
+Wire it with `usePendingLogins( model, storage, now )` from `BaseUnitSpec`. It gives the model its own `PendingLogins` over your storage stand-in and returns it, so a spec can move the clock (`pendingLogins.$( "epochSeconds", n )`) or swap the storage mid-spec. Never stub `epochSeconds` on `LoginService`: it has no clock of its own, and MockBox stubs a missing method without an error.
+
 ### Stubbing Collaborators
 
 When a unit calls into a collaborator interface (e.g., `ILoginAuditService`, `IHumanVerifier`, cbsecurity's `IUserService`), use a plain `createStub()` and mock just the methods the spec exercises:

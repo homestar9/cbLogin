@@ -39,7 +39,7 @@ component extends="tests.resources.BaseUnitSpec" {
                 variables.provider    = createStub();
                 variables.mockUserSvc = createStub();
 
-                model.$( "getPendingStorage", mockStorage );
+                variables.pendingLogins = usePendingLogins( model, mockStorage );
                 model.$( "getPasskeyProvider", provider );
                 model.$( "getUserService", mockUserSvc );
                 model.$( "hasPasskeyProvider", true );
@@ -109,6 +109,18 @@ component extends="tests.resources.BaseUnitSpec" {
 
                     expect( model.verifyPasskey( { "id" : "x" }, challenge ).getId() ).toBe( "1" );
                     expect( provider.$callLog().verifyAuthentication[ 1 ][ 2 ] ).toBe( challenge );
+                } );
+
+                it( "refuses a malformed challenge without touching the open list", function() {
+                    issueChallenge();
+                    var setsBefore = mockStorage.$count( "set" );
+
+                    expect( function() {
+                        model.verifyPasskey( { "id" : "x" }, "not a challenge!" );
+                    } ).toThrow( type = "passkeyRejected" );
+                    expect( mockStorage.$count( "set" ) ).toBe( setsBefore, "the open list is not rewritten" );
+                    expect( store.login__passkeyChallenges ).toHaveLength( 1 );
+                    expect( provider.$count( "verifyAuthentication" ) ).toBe( 0, "the provider is never asked" );
                 } );
 
                 it( "accepts each challenge only ONCE", function() {

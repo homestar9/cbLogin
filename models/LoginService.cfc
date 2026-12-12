@@ -6,6 +6,7 @@ component
     property name="wirebox" inject="wirebox";
     property name="interceptorService" inject="coldbox:interceptorService";
     property name="deviceVerification" inject="DeviceVerification@cblogin";
+    property name="pendingLogins" inject="PendingLogins@cblogin";
     property name="settings" inject="coldbox:modulesettings:cblogin";
     property name="renderer" inject="provider:coldbox:renderer";
     property name="requestService" inject="coldbox:RequestService";
@@ -17,8 +18,9 @@ component
     // Manifest keys of the kit palettes, e.g. resources/kits/nocturne/themes/emerald.css.
     variables.PALETTE_ENTRY_PATTERN = "^resources/kits/nocturne/themes/([a-z][a-z0-9-]*)\.css$";
 
-    // Session key of the pending two-factor login (see getPendingTwoFactor()).
-    variables.PENDING_TWO_FACTOR_KEY = "login__pendingTwoFactor";
+    // The pending login, the set-up step, the device code, the SSO round trip and the
+    // passkey challenges live in the session through PendingLogins, which owns their
+    // keys, shapes and expiry checks. This service decides when and in what order.
 
     // The stages of a pending login. "code": the user owes a two-factor code on the
     // code page. "enrol": the host must set up a method before the login ends
@@ -29,33 +31,8 @@ component
     variables.STAGE_ENROL  = "enrol";
     variables.STAGE_DEVICE = "device";
 
-    // Session key of the device verification code, kept apart from the pending login
-    // so getPendingTwoFactor() never returns it: `{ codeHash, attempts }`. Ends with
-    // the pending login (see clearPendingTwoFactor()).
-    variables.DEVICE_CODE_KEY = "login__deviceCode";
-
-    // Wrong tries one device verification code allows before the pending login ends.
-    // A counter in the session is enough here, unlike for two-factor codes: it belongs
-    // to one code, and every new code costs a send that the store caps per user.
-    variables.DEVICE_CODE_ATTEMPTS = 5;
-
-    // The only pending-login keys updatePendingTwoFactor() may change. An allowlist,
-    // so no caller can move a login to another user, stage, target or expiry by
-    // accident. `target` and `rememberMe` are set once, by storePendingLogin().
-    variables.PENDING_TWO_FACTOR_EDITABLE = "methodId,sendFailed";
-
-    // Session key of the step the built-in set-up page shows (see startTwoFactorEnrolmentStep()),
-    // and the provider methods that page needs (cblogin.interfaces.ITwoFactorEnrolmentSteps).
-    variables.ENROLMENT_STEP_KEY     = "login__twoFactorSetupStep";
+    // The provider methods the built-in set-up page needs (cblogin.interfaces.ITwoFactorEnrolmentSteps).
     variables.ENROLMENT_STEP_METHODS = "getEnrolmentMethods,startEnrolment,confirmEnrolment";
-
-    // Session key of the open passkey challenges, and how many may be open at once
-    // (see rememberPasskeyChallenge()).
-    variables.PASSKEY_CHALLENGES_KEY  = "login__passkeyChallenges";
-    variables.PASSKEY_CHALLENGE_LIMIT = 5;
-
-    // Session key of the pending single sign-on round trip (see startSso()).
-    variables.PENDING_SSO_KEY = "login__pendingSso";
 
 
     /**
@@ -167,8 +144,7 @@ component
         // Clear before rotating: with cache-backed storage the pending login lives
         // under the OLD session id, and anything left there stays usable by whoever
         // planted that id. Then rotate before login(), so postLogin sees the new id.
-        clearPendingTwoFactor();
-        clearPendingSso();
+        clearPendingState();
 
         if ( !arguments.user.canAuthenticate() ) {
             throw(
@@ -339,31 +315,12 @@ component
      * ("code", "enrol" or "device"), `methodId`, `rememberMe`, `target`,
      * `sendFailed`. In the enrol stage also `enrolmentId` and
      * `verifiedMethodId`. It never holds a password, a code or a code's hash
-     * (the device stage keeps its code hash under `DEVICE_CODE_KEY`). A
+     * (the device stage's code hash is held apart, in PendingLogins). A
      * pending login stored before stages existed has no `stage`; read it with
      * getTwoFactorStage().
      */
     struct function getPendingTwoFactor() {
-
-        var pending = getPendingStorage().get( variables.PENDING_TWO_FACTOR_KEY, {} );
-
-        if (
-            isNull( pending ) ||
-            !isStruct( pending ) ||
-            !pending.keyExists( "userId" ) ||
-            !pending.keyExists( "expiresAt" ) ||
-            !isNumeric( pending.expiresAt )
-        ) {
-            return {};
-        }
-
-        if ( pending.expiresAt <= epochSeconds() ) {
-            clearPendingTwoFactor();
-            return {};
-        }
-
-        return pending;
-
+        return pendingLogins.getLogin();
     }
 
 
@@ -378,22 +335,7 @@ component
      * @changes The keys to set, for example `{ methodId: "email" }`.
      */
     void function updatePendingTwoFactor( required struct changes ) {
-
-        var pending = getPendingTwoFactor();
-
-        if ( pending.isEmpty() ) {
-            return;
-        }
-
-        for ( var key in arguments.changes ) {
-            if ( listFindNoCase( variables.PENDING_TWO_FACTOR_EDITABLE, key ) ) {
-                pending[ key ] = arguments.changes[ key ];
-            }
-        }
-
-        // Always write back: only a plain session scope keeps structs by reference.
-        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
-
+        pendingLogins.updateLogin( arguments.changes );
     }
 
 
@@ -401,14 +343,24 @@ component
      * clearPendingTwoFactor
      *
      * Removes the pending login, if any, and the set-up step or device code
-     * held for it.
+     * held for it. They belong to the pending login and end with it (finish,
+     * logout, expiry, a new password).
      */
     void function clearPendingTwoFactor() {
-        getPendingStorage().delete( variables.PENDING_TWO_FACTOR_KEY );
-        // The built-in set-up page's step and the device code belong to the pending
-        // login and end with it (finish, logout, expiry, a new password).
-        getPendingStorage().delete( variables.ENROLMENT_STEP_KEY );
-        getPendingStorage().delete( variables.DEVICE_CODE_KEY );
+        pendingLogins.clearLogin();
+    }
+
+
+    /**
+     * clearPendingState
+     *
+     * Ends everything bound to a pending login or a round trip: the pending
+     * login with its set-up step and device code, and the pending single
+     * sign-on. `completeLogin()` and the logout page call it. Open passkey
+     * challenges are kept: they are anonymous, and another tab may be using one.
+     */
+    void function clearPendingState() {
+        pendingLogins.clearAll();
     }
 
 
@@ -509,7 +461,7 @@ component
 
         var keys = {
             "methodId"  : methods.len() ? methods[ 1 ].id : "",
-            "expiresAt" : epochSeconds() + settings.twoFactor.pendingSeconds
+            "expiresAt" : pendingLogins.epochSeconds() + settings.twoFactor.pendingSeconds
         };
 
         if ( enrolOnly ) {
@@ -552,7 +504,7 @@ component
         var pending = {
             "userId"     : arguments.user.getId(),
             "via"        : arguments.via,
-            "expiresAt"  : epochSeconds() + settings.twoFactor.pendingSeconds,
+            "expiresAt"  : pendingLogins.epochSeconds() + settings.twoFactor.pendingSeconds,
             "stage"      : variables.STAGE_CODE,
             "methodId"   : "",
             "rememberMe" : (
@@ -573,7 +525,7 @@ component
         // someone could have planted before the password was typed.
         clearPendingTwoFactor();
         rotateSessionId();
-        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
+        pendingLogins.saveLogin( pending );
 
     }
 
@@ -789,7 +741,7 @@ component
 
         pending.append( enrolmentStage( arguments.verifiedMethodId ) );
 
-        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
+        pendingLogins.saveLogin( pending );
 
     }
 
@@ -942,7 +894,7 @@ component
             "stage"            : variables.STAGE_ENROL,
             "enrolmentId"      : randomBase64Url(),
             "verifiedMethodId" : arguments.verifiedMethodId,
-            "expiresAt"        : epochSeconds() + settings.twoFactor.enrolment.pendingSeconds
+            "expiresAt"        : pendingLogins.epochSeconds() + settings.twoFactor.enrolment.pendingSeconds
         };
     }
 
@@ -976,7 +928,7 @@ component
      * @expiresAt Seconds since 1970, as getPendingEnrolment() returns it.
      */
     numeric function secondsUntil( required numeric expiresAt ) {
-        return max( 0, arguments.expiresAt - epochSeconds() );
+        return max( 0, arguments.expiresAt - pendingLogins.epochSeconds() );
     }
 
 
@@ -1094,11 +1046,7 @@ component
 
         // Simple values only, so any session storage backend keeps it. The typed
         // destination is kept for Resend; only the masked one is ever shown.
-        getPendingStorage().set( variables.ENROLMENT_STEP_KEY, {
-            "enrolmentId"      : arguments.enrolment.enrolmentId,
-            "destinationInput" : arguments.destination,
-            "step"             : clean
-        } );
+        pendingLogins.holdEnrolmentStep( arguments.enrolment.enrolmentId, arguments.destination, clean );
 
         return clean;
 
@@ -1117,7 +1065,7 @@ component
      */
     struct function resendTwoFactorEnrolmentStep( required struct enrolment ) {
 
-        var held = getHeldEnrolmentStep( arguments.enrolment.enrolmentId );
+        var held = pendingLogins.getEnrolmentStep( arguments.enrolment.enrolmentId );
 
         if ( held.isEmpty() || !held.step.canResend ) {
             throw( type = "twoFactorEnrolmentIncomplete", message = "There is no code to send again." );
@@ -1137,7 +1085,7 @@ component
      * @enrolmentId The pending login's enrolmentId.
      */
     struct function getTwoFactorEnrolmentStep( required string enrolmentId ) {
-        var held = getHeldEnrolmentStep( arguments.enrolmentId );
+        var held = pendingLogins.getEnrolmentStep( arguments.enrolmentId );
         return held.isEmpty() ? {} : held.step;
     }
 
@@ -1148,7 +1096,7 @@ component
      * Forgets the held set-up step, so the page shows the method picker again.
      */
     void function clearTwoFactorEnrolmentStep() {
-        getPendingStorage().delete( variables.ENROLMENT_STEP_KEY );
+        pendingLogins.clearEnrolmentStep();
     }
 
 
@@ -1169,7 +1117,7 @@ component
      */
     struct function confirmTwoFactorEnrolmentStep( required struct enrolment, required string code ) {
 
-        var held = getHeldEnrolmentStep( arguments.enrolment.enrolmentId );
+        var held = pendingLogins.getEnrolmentStep( arguments.enrolment.enrolmentId );
 
         if ( held.isEmpty() ) {
             throw( type = "twoFactorEnrolmentIncomplete", message = "There is no set-up step to confirm." );
@@ -1223,39 +1171,6 @@ component
             "message"       : left( simpleText( result, "message", "" ), 300 ),
             "recoveryCodes" : confirmed ? codes : []
         };
-
-    }
-
-
-    /**
-     * getHeldEnrolmentStep
-     *
-     * The held `{ enrolmentId, destinationInput, step }`, or `{}` when there is
-     * none or its enrolmentId does not match (compared case-sensitively).
-     *
-     * @enrolmentId The pending login's enrolmentId.
-     */
-    private struct function getHeldEnrolmentStep( required string enrolmentId ) {
-
-        var held = getPendingStorage().get( variables.ENROLMENT_STEP_KEY, {} );
-
-        if (
-            isNull( held ) ||
-            !isStruct( held ) ||
-            !held.keyExists( "enrolmentId" ) ||
-            !held.keyExists( "step" ) ||
-            !isStruct( held.step ) ||
-            !len( arguments.enrolmentId ) ||
-            compare( held.enrolmentId, arguments.enrolmentId ) != 0
-        ) {
-            return {};
-        }
-
-        if ( !held.keyExists( "destinationInput" ) ) {
-            held[ "destinationInput" ] = "";
-        }
-
-        return held;
 
     }
 
@@ -1421,11 +1336,11 @@ component
             arguments.context,
             {
                 "stage"     : variables.STAGE_DEVICE,
-                "expiresAt" : epochSeconds() + deviceVerification.getCodeSeconds()
+                "expiresAt" : pendingLogins.epochSeconds() + deviceVerification.getCodeSeconds()
             }
         );
 
-        holdDeviceCode( code.hash );
+        pendingLogins.holdDeviceCode( code.hash );
 
         return true;
 
@@ -1470,35 +1385,15 @@ component
         outcome.user    = user;
         outcome.pending = pending;
 
-        var codeHash = deviceVerification.hashSignInCode( trim( arguments.code ) );
+        // Counts the try before comparing, under a lock per user (see PendingLogins).
+        outcome.result = pendingLogins.tryDeviceCode(
+            pending.userId,
+            deviceVerification.hashSignInCode( trim( arguments.code ) )
+        );
 
-        // No return inside the lock: engines differ on leaving a lock body early.
-        lock name="cblogin-device-code-#pending.userId#" type="exclusive" timeout="5" {
-
-            var held = getPendingStorage().get( variables.DEVICE_CODE_KEY, {} );
-
-            if ( isNull( held ) || !isStruct( held ) || !held.keyExists( "codeHash" ) || !held.keyExists( "attempts" ) || !isNumeric( held.attempts ) ) {
-                clearPendingTwoFactor();
-                outcome.user = "";
-            } else {
-
-                // Count the try first: a crash or a parallel request can never skip it.
-                held.attempts = held.attempts + 1;
-                getPendingStorage().set( variables.DEVICE_CODE_KEY, held );
-
-                if ( compare( held.codeHash, codeHash ) == 0 ) {
-                    // Single use: gone before the login is even finished.
-                    getPendingStorage().delete( variables.DEVICE_CODE_KEY );
-                    outcome.result = "ok";
-                } else if ( held.attempts >= variables.DEVICE_CODE_ATTEMPTS ) {
-                    clearPendingTwoFactor();
-                    outcome.result = "exhausted";
-                } else {
-                    outcome.result = "wrong";
-                }
-
-            }
-
+        // No code was held, so the pending login ended: there is nobody to report.
+        if ( outcome.result == "missing" ) {
+            outcome.user = "";
         }
 
         return outcome;
@@ -1544,11 +1439,11 @@ component
             return "failed";
         }
 
-        holdDeviceCode( code.hash );
+        pendingLogins.holdDeviceCode( code.hash );
 
         // The expiry is not in the editable allowlist, so it is written here.
-        pending.expiresAt = epochSeconds() + deviceVerification.getCodeSeconds();
-        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
+        pending.expiresAt = pendingLogins.epochSeconds() + deviceVerification.getCodeSeconds();
+        pendingLogins.saveLogin( pending );
 
         return "sent";
 
@@ -1647,21 +1542,6 @@ component
 
 
     /**
-     * holdDeviceCode
-     *
-     * Keeps a new sign-in code's hash for the pending login, with no tries used.
-     *
-     * @codeHash The code's hash from `DeviceVerification.newCode()`.
-     */
-    private void function holdDeviceCode( required string codeHash ) {
-        getPendingStorage().set( variables.DEVICE_CODE_KEY, {
-            "codeHash" : arguments.codeHash,
-            "attempts" : 0
-        } );
-    }
-
-
-    /**
      * failDeviceCheckOpen
      *
      * Lets a sign-in through without a device check because the code could
@@ -1733,7 +1613,7 @@ component
             return {};
         }
 
-        rememberPasskeyChallenge( options.challenge );
+        pendingLogins.holdChallenge( options.challenge, pendingLogins.epochSeconds() + settings.passkeys.pendingSeconds );
 
         return options;
 
@@ -1760,7 +1640,9 @@ component
      */
     any function verifyPasskey( required struct credential, required string challenge ) {
 
-        if ( !takePasskeyChallenge( arguments.challenge ) ) {
+        // The shape is checked here, before the session is touched. PendingLogins is a
+        // leaf and cannot call isValidPasskeyChallenge() itself.
+        if ( !isValidPasskeyChallenge( arguments.challenge ) || !pendingLogins.takeChallenge( arguments.challenge ) ) {
             throwPasskeyRejected( "Passkey challenge unknown or expired" );
         }
 
@@ -1824,96 +1706,6 @@ component
     boolean function isValidPasskeyChallenge( required any challenge ) {
         return isSimpleValue( arguments.challenge )
             && reFind( "^[A-Za-z0-9_-]{16,512}$", arguments.challenge ) > 0;
-    }
-
-
-    /**
-     * rememberPasskeyChallenge
-     *
-     * Adds a challenge to the session's list of open ones. Several stay open
-     * at once, so a second tab or a page restored by the back button still
-     * works. The list is capped; the oldest drop out first.
-     *
-     * Stored as an array of `{ challenge, expiresAt }` rather than a struct
-     * keyed by challenge, because struct keys are case-insensitive and a
-     * base64url challenge is not.
-     *
-     * @challenge The base64url challenge to remember.
-     */
-    private void function rememberPasskeyChallenge( required string challenge ) {
-
-        var open = getOpenPasskeyChallenges();
-
-        open.append( {
-            "challenge" : arguments.challenge,
-            "expiresAt" : epochSeconds() + settings.passkeys.pendingSeconds
-        } );
-
-        while ( open.len() > variables.PASSKEY_CHALLENGE_LIMIT ) {
-            open.deleteAt( 1 );
-        }
-
-        // Always write back: only a plain session scope keeps arrays by reference.
-        getPendingStorage().set( variables.PASSKEY_CHALLENGES_KEY, open );
-
-    }
-
-
-    /**
-     * takePasskeyChallenge
-     *
-     * Removes a challenge from the open list and returns true when it was
-     * there and had not expired. Compared case-sensitively.
-     *
-     * @challenge The challenge the browser posted back.
-     */
-    private boolean function takePasskeyChallenge( required string challenge ) {
-
-        if ( !isValidPasskeyChallenge( arguments.challenge ) ) {
-            return false;
-        }
-
-        var open  = getOpenPasskeyChallenges();
-        var found = false;
-        var kept  = [];
-
-        for ( var item in open ) {
-            if ( !found && compare( item.challenge, arguments.challenge ) == 0 ) {
-                found = true;
-            } else {
-                kept.append( item );
-            }
-        }
-
-        getPendingStorage().set( variables.PASSKEY_CHALLENGES_KEY, kept );
-
-        return found;
-
-    }
-
-
-    /**
-     * getOpenPasskeyChallenges
-     *
-     * Returns the session's open challenges that have not expired, dropping
-     * anything malformed.
-     */
-    private array function getOpenPasskeyChallenges() {
-
-        var stored = getPendingStorage().get( variables.PASSKEY_CHALLENGES_KEY, [] );
-        var now    = epochSeconds();
-
-        if ( isNull( stored ) || !isArray( stored ) ) {
-            return [];
-        }
-
-        return stored.filter( function( item ) {
-            return isStruct( item )
-                && item.keyExists( "challenge" ) && isSimpleValue( item.challenge )
-                && item.keyExists( "expiresAt" ) && isNumeric( item.expiresAt )
-                && item.expiresAt > now;
-        } );
-
     }
 
 
@@ -2068,13 +1860,13 @@ component
             throw( type = "ssoUnavailable", message = "The SSO provider returned a malformed result." );
         }
 
-        getPendingStorage().set( variables.PENDING_SSO_KEY, {
+        pendingLogins.holdSso( {
             "providerId"  : arguments.providerId,
             "state"       : state,
             "flow"        : duplicate( result.flow ),
             "callbackUrl" : arguments.callbackUrl,
             "target"      : arguments.target,
-            "expiresAt"   : epochSeconds() + settings.sso.pendingSeconds
+            "expiresAt"   : pendingLogins.epochSeconds() + settings.sso.pendingSeconds
         } );
 
         return result.url;
@@ -2090,26 +1882,7 @@ component
      * first makes every callback single use, whatever happens next.
      */
     struct function takePendingSso() {
-
-        var pending = getPendingStorage().get( variables.PENDING_SSO_KEY, {} );
-        clearPendingSso();
-
-        if (
-            isNull( pending ) ||
-            !isStruct( pending ) ||
-            !pending.keyExists( "providerId" ) || !isSimpleValue( pending.providerId ) ||
-            !pending.keyExists( "state" ) || !isSimpleValue( pending.state ) || !len( pending.state ) ||
-            !pending.keyExists( "flow" ) || !isStruct( pending.flow ) ||
-            !pending.keyExists( "callbackUrl" ) || !isSimpleValue( pending.callbackUrl ) ||
-            !pending.keyExists( "target" ) || !isSimpleValue( pending.target ) ||
-            !pending.keyExists( "expiresAt" ) || !isNumeric( pending.expiresAt ) ||
-            pending.expiresAt <= epochSeconds()
-        ) {
-            return {};
-        }
-
-        return pending;
-
+        return pendingLogins.takeSso();
     }
 
 
@@ -2184,7 +1957,7 @@ component
      * Removes the pending single sign-on, if any.
      */
     void function clearPendingSso() {
-        getPendingStorage().delete( variables.PENDING_SSO_KEY );
+        pendingLogins.clearSso();
     }
 
 
@@ -2307,29 +2080,6 @@ component
     private boolean function invokeSessionRotate() {
         sessionRotate();
         return true;
-    }
-
-
-    /**
-     * getPendingStorage
-     *
-     * Returns the session storage cbAuth itself uses, so the pending login
-     * lives and dies with the same session as the login it leads to.
-     */
-    private any function getPendingStorage() {
-        return wirebox.getInstance( "SessionStorage@cbauth" );
-    }
-
-
-    /**
-     * epochSeconds
-     *
-     * Returns the current time as whole seconds since 1970. A plain number
-     * stores and compares the same way on every engine and storage backend,
-     * which a date object does not.
-     */
-    private numeric function epochSeconds() {
-        return int( createObject( "java", "java.lang.System" ).currentTimeMillis() / 1000 );
     }
 
 
@@ -2844,7 +2594,6 @@ component
     void function logOut() {
 
         var auth = getAuth();
-        var user = auth.getUser();
         auth.logout();
         forgetMe();
 
