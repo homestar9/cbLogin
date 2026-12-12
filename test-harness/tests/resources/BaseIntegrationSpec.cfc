@@ -35,6 +35,8 @@ component extends="coldbox.system.testing.BaseTestCase" appMapping="/" {
         // instance belongs to the specs, so the stub does not leak into the running
         // app. Real rotation is proven over the wire in MainTest.
         prepareMock( getInstance( "LoginService@cblogin" ) ).$( "rotateSessionId" );
+        // Every spec file starts with no failed attempts and no blocked IP.
+        resetThrottleState();
         // Override module settings for testing
         //overrideModuleSettings();
     }
@@ -61,6 +63,25 @@ component extends="coldbox.system.testing.BaseTestCase" appMapping="/" {
                 transaction action="rollback";
             }
         }
+    }
+
+    /**
+     * resetThrottleState
+     *
+     * Empties the harness's audit tables, so a spec file starts with no failed
+     * attempts and no blocked IP. Browser specs, cfhttp specs and manual testing
+     * commit rows that count against 127.0.0.1 for `security.maxSeconds`;
+     * without this, MainTest's throttling specs failed for 30 minutes after any
+     * of them. The tables hold harness test data only.
+     *
+     * It runs once per spec file from beforeAll(), outside any transaction, and
+     * commits. Never call it inside a spec's transaction: on SQL Server the
+     * DELETE holds a table lock until the rollback, and every cfhttp request a
+     * spec sends back into the server then waits on it until it times out.
+     */
+    private void function resetThrottleState() {
+        queryExecute( "DELETE FROM loginAttempt" );
+        queryExecute( "DELETE FROM blockedIp" );
     }
 
     /**

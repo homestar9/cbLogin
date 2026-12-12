@@ -19,6 +19,6 @@ Extends the root [AGENTS.md](../AGENTS.md). A ColdBox 8 app whose only job is to
 
 ## Browser specs (`browser/`)
 
-They run with no transaction, so every write commits. Submit only correct passwords and 2FA codes from them: a failure counts against 127.0.0.1 for 30 minutes and breaks `MainTest`'s throttling specs. Run them against a fresh `npm run build`. `LOGIN_BASE_URL` overrides the default server.
+They run with no transaction, so every write commits. Submit only correct passwords and 2FA codes from them: a failure counts against 127.0.0.1 for 30 minutes and can block you in the running app. The specs do not mind: `BaseIntegrationSpec.beforeAll()` empties `loginAttempt` and `blockedIp` (`resetThrottleState()`) at the start of every integration spec file. Run them against a fresh `npm run build`. `LOGIN_BASE_URL` overrides the default server.
 
 A passkey spec that clicks the passkey button must first make `PublicKeyCredential.isConditionalMediationAvailable` resolve false (an init script). The virtual authenticator's `automaticPresenceSimulation` completes the page's autofill request with no user action, so autofill would otherwise sign in under the click; how warm the server is decides which wins (LOGIN-8).
