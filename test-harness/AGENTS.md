@@ -14,6 +14,7 @@ Extends the root [AGENTS.md](../AGENTS.md). A ColdBox 8 app whose only job is to
 - cbsecurity's `SecurityHeaders` interceptor replaces the module's `X-Frame-Options` and `Referrer-Policy` at `postProcess`. Integration specs therefore assert the header shape (one per name, no CSP), and unit specs pin the module's own values.
 - SSO is on by default with `MockSsoProvider@cblogin`, so the login page shows a "Sign in with Mock ID SSO" button. The mock sends the browser to the fake host `idp.example.test`. To finish, open `/login/sso/callback/?state=<state>&code=good` by hand.
 - `/main/browserResetKey` (loopback only) creates a real reset key for the browser specs; `?clear=1` removes it.
+- Required 2FA set-up at login is on (`twoFactor.enrolment.event = "enrol.index"`). `handlers/Enrol.cfc` is the reference host set-up page that `docs/configuration.md` describes; keep the two in step. The mock's `mustEnrolUsernames` is empty by default, so no harness user is held. `/main/browserEnrolUser` (loopback only) makes `enrol@domain.com` a must-enrol user for the browser spec; `?clear=1` resets the mock.
 
 ## Browser specs (`browser/`)
 

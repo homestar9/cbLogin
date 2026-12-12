@@ -190,9 +190,19 @@ showBadge = structKeyExists( styling, "showBadge" ) && styling.showBadge;
         <!--- Per-action entry scripts queued by handlers (Vite entry keys), plus any raw
               URLs a host may have pushed. mixr's hrefs are already module-root-relative
               (dev: absolute dev-server URL), so no prefixing. There is no global script:
-              the boot script in <head> owns the colour mode. --->
+              the boot script in <head> owns the colour mode.
+              A struct entry { src, type: "module" } is a host's ES module bundle, which a
+              classic <script> cannot load (for example another module's mixr URL). --->
         <cfloop array="#prc.scripts#" item="scriptItem">
-            <cfif isValid( "url", scriptItem ) OR left( scriptItem, 1 ) == "/">
+            <cfif isStruct( scriptItem )>
+                <cfif scriptItem.keyExists( "src" ) AND isSimpleValue( scriptItem.src ) AND len( scriptItem.src )>
+                    <cfif scriptItem.keyExists( "type" ) AND isSimpleValue( scriptItem.type ) AND scriptItem.type == "module">
+                        <script type="module" src="#encodeForHtmlAttribute( scriptItem.src )#"></script>
+                    <cfelse>
+                        <script src="#encodeForHtmlAttribute( scriptItem.src )#"></script>
+                    </cfif>
+                </cfif>
+            <cfelseif isValid( "url", scriptItem ) OR left( scriptItem, 1 ) == "/">
                 <!--- raw URL / host-absolute path: emit as-is --->
                 <script src="#encodeForHtmlAttribute( scriptItem )#"></script>
             <cfelse>

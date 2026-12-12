@@ -5,7 +5,7 @@ component
 
     // Sending a code changes state, so it is POST-only. A GET answers 405.
     // (ColdBox checks the spoofable `_method`; see OriginGuard in the README.)
-    this.allowedMethods = { send : "POST" };
+    this.allowedMethods = { send : "POST", finish : "POST" };
 
 
     /**
@@ -81,6 +81,43 @@ component
                 message = "We could not check your code right now. Please try again later."
             );
             return;
+        }
+
+        if ( verified ) {
+
+            var enrolNext = false;
+
+            try {
+                // Asked again now, not stored at the first step, so the answer is current.
+                enrolNext = loginService.requiresTwoFactorEnrolment( user, { "via" : pending.via } );
+            } catch ( twoFactorUnavailable e ) {
+                loginService.clearPendingTwoFactor();
+                cbMessagebox().setMessage(
+                    type    = "error",
+                    message = "We could not complete your login right now. Please try again later."
+                );
+                relocateToLogin( prc );
+                return;
+            }
+
+            if ( enrolNext ) {
+
+                loginService.beginTwoFactorEnrolment( method.id );
+
+                // Not a login yet, so no onLoginAttempt (a failure would throttle
+                // honest users). One audit row, as Main writes for a password.
+                loginService.createAttempt(
+                    username = user.getUsername(),
+                    success  = true,
+                    event    = event.getCurrentEvent(),
+                    message  = "Two-factor code accepted (#method.id#), set-up required"
+                );
+
+                relocateToEnrolment();
+                return;
+
+            }
+
         }
 
         if ( !verified ) {
@@ -203,6 +240,114 @@ component
 
 
     /**
+     * finish
+     *
+     * Ends a pending login after the host's set-up page confirmed a method
+     * (required set-up at login). POST-only. The host's page posts here with
+     * the `enrolmentId` it was drawn with.
+     *
+     * The login ends only when the provider no longer requires set-up. A
+     * finish posted before set-up is done writes a failed audit row (so it
+     * counts toward the IP throttle, as every non-success does) but is not
+     * announced. A provider outage writes nothing, so it cannot block honest
+     * users.
+     *
+     * @event The current request context.
+     * @rc    The request collection.
+     * @prc   The private request collection.
+     */
+    function finish( event, rc, prc ) {
+
+        param rc.enrolmentId = "";
+
+        // A blocked IP is being sent to the 403 page by the security check.
+        if ( prc.keyExists( "blocked" ) && prc.blocked ) {
+            return;
+        }
+
+        // A stale pending login must never replace a live session.
+        if ( loginService.isLoggedIn() ) {
+            loginService.clearPendingTwoFactor();
+            relocate( argumentCollection = parseRelocation( settings.relocate.onAlreadyLoggedIn ) );
+            return;
+        }
+
+        var enrolmentId = isSimpleValue( rc.enrolmentId ) ? trim( rc.enrolmentId ) : "";
+        var finished    = {};
+
+        // Read first: a denied user's pending login is gone by the time the catch runs.
+        var pending     = loginService.getPendingTwoFactor();
+        var pendingUser = pending.isEmpty() ? "" : loginService.getPendingTwoFactorUser( pending );
+        var username    = ( isObject( pendingUser ) && pendingUser.isLoaded() ) ? pendingUser.getUsername() : "";
+
+        try {
+
+            finished = loginService.finishTwoFactorEnrolment( enrolmentId );
+
+        } catch ( twoFactorEnrolmentIncomplete e ) {
+
+            // Nothing left to set up here (expired, logged out, or another tab started a
+            // new login): start again. The other tab's set-up page is unaffected.
+            if ( !len( enrolmentId ) || loginService.getPendingEnrolment( enrolmentId ).isEmpty() ) {
+                relocateToLogin( prc );
+                return;
+            }
+
+            loginService.createAttempt(
+                username = username,
+                success  = false,
+                event    = event.getCurrentEvent(),
+                message  = "Two-factor set-up not finished"
+            );
+
+            cbMessagebox().setMessage(
+                type    = "error",
+                message = "Finish setting up two-factor login first."
+            );
+            relocateToEnrolment();
+            return;
+
+        } catch ( twoFactorUnavailable e ) {
+
+            cbMessagebox().setMessage(
+                type    = "error",
+                message = "We could not complete your login right now. Please try again later."
+            );
+            relocateToEnrolment();
+            return;
+
+        } catch ( notAuthenticatable e ) {
+
+            // The account was suspended during set-up. The pending login is already cleared.
+            announce( "onLoginAttempt", {
+                "username" : username,
+                "success"  : false,
+                "message"  : "Authentication denied by canAuthenticate()"
+            } );
+
+            var args = parseRelocation( settings.relocate.onAuthenticationDenied );
+            args[ "queryString" ] = "username=#urlEncodedFormat( username )#";
+            relocate( argumentCollection = args );
+            return;
+
+        }
+
+        announce( "onLoginAttempt", {
+            "username" : finished.user.getUsername(),
+            "success"  : true,
+            "message"  : "Login Successful (two-factor set up)"
+        } );
+
+        // The target was made safe by Main.resolveTarget() and kept server-side since.
+        relocate( argumentCollection = parseRelocation(
+            len( finished.target ) ? finished.target : settings.relocate.onLogin
+        ) );
+        return;
+
+    }
+
+
+    /**
      * loadChallenge
      *
      * Loads everything an action needs into `prc.twoFactor`: the pending
@@ -238,6 +383,13 @@ component
             return false;
         }
 
+        // Codes are done: the host's set-up page takes over. Checked before the
+        // methods, because a user being set up may have none yet.
+        if ( loginService.getTwoFactorStage( pending ) == "enrol" ) {
+            relocateToEnrolment();
+            return false;
+        }
+
         var user = loginService.getPendingTwoFactorUser( pending );
 
         if ( !user.isLoaded() ) {
@@ -261,6 +413,8 @@ component
         }
 
         // The user no longer has a second step. Log in again the ordinary way.
+        // Never move on to set-up from here: a provider that dropped its proof
+        // method (send limit, lockout) would let the proof be skipped.
         if ( !methods.len() ) {
             loginService.clearPendingTwoFactor();
             relocateToLogin( prc );
@@ -299,6 +453,17 @@ component
      */
     private void function relocateToChallenge( required struct prc ) {
         relocate( event = "#arguments.prc.entryPoint#.two-factor." );
+    }
+
+
+    /**
+     * relocateToEnrolment
+     *
+     * Sends the browser to the host's set-up page, `twoFactor.enrolment.event`
+     * (an event or a URL).
+     */
+    private void function relocateToEnrolment() {
+        relocate( argumentCollection = parseRelocation( settings.twoFactor.enrolment.event ) );
     }
 
 

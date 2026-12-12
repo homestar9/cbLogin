@@ -226,6 +226,37 @@ component extends="tests.resources.BaseIntegrationSpec" appMapping="root" {
                     }
                 } );
 
+                it( "renders a struct prc.scripts entry as an ES module script, encoded", function() {
+                    // prc.scripts is read at the end of <body>, after onLoginLayoutHead, so a
+                    // head listener can queue scripts the way a host handler would.
+                    var interceptorService = getController().getInterceptorService();
+                    var listener = function( event, data, buffer ) {
+                        // Appended through the struct: Adobe copies an array assigned to a variable.
+                        var prc = arguments.event.getPrivateCollection();
+                        prc.scripts.append( { "src" : "/host/setup.js?a=1&b=2", "type" : "module" } );
+                        prc.scripts.append( { "src" : "/host/classic.js" } );
+                        prc.scripts.append( { "src" : "", "type" : "module" } );
+                        prc.scripts.append( { "type" : "module" } );
+                    };
+                    interceptorService.listen( listener, "onLoginLayoutHead" );
+                    try {
+                        var doc = parseHtml( renderWith() );
+
+                        var moduleScript = doc.select( 'script[src="/host/setup.js?a=1&b=2"]' );
+                        expect( moduleScript.len() ).toBe( 1 );
+                        expect( moduleScript.first().attr( "type" ) ).toBe( "module" );
+
+                        var classic = doc.select( 'script[src="/host/classic.js"]' );
+                        expect( classic.len() ).toBe( 1 );
+                        expect( classic.first().hasAttr( "type" ) ).toBeFalse();
+
+                        // An entry without a usable src prints nothing.
+                        expect( doc.select( 'script[src=""]' ).len() ).toBe( 0 );
+                    } finally {
+                        interceptorService.unlisten( listener, "onLoginLayoutHead" );
+                    }
+                } );
+
                 it( "renders the host logo when settings.styling.logo is set", function() {
                     var img = parseHtml( renderWith( { logo: "/images/host-logo.png?a=1&b=2" } ) ).select( "img.login-brand__logo" );
 

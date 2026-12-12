@@ -299,6 +299,8 @@ code. It is off by default.
 | `twoFactor.header` | `Two-Step Verification` | Heading on the code page. |
 | `twoFactor.title` | `Verify` | Page title of the code page. |
 | `twoFactor.pendingSeconds` | `300` | How long a correct password stays valid while the user finds their code. |
+| `twoFactor.enrolment.event` | Empty | Your set-up page, as an event or a URL. Empty turns required set-up at login off. See "Required set-up at login". |
+| `twoFactor.enrolment.pendingSeconds` | `600` | How long the set-up page stays usable. The window is fixed and never extended. |
 
 ### Who does what
 
@@ -444,6 +446,148 @@ own test suite. It checks the lockout and the send limit against your provider.
 - **A single sign-on asks for a code** like a password does. `getMethods()`
   receives `via: "sso"` instead of `"password"`, so your provider can skip the
   step for it (see "Single sign-on").
+- **Logging out ends a pending login.** A login waiting on a code or a set-up
+  page is cleared by `/login/logout/`, even when nobody is logged in yet.
+- **A provider can add its own steps as methods.** The module only knows "a
+  code from one of these methods". A provider can return any delivered method,
+  for example a code emailed to confirm an unrecognized browser, and the code
+  page handles it like the others.
+
+### Required set-up at login
+
+Some applications require certain users to use 2FA. Without this feature, a
+user who must use 2FA but has not set it up yet is logged in with the password
+alone, and the application has to catch them afterwards. With it, the module
+holds the login open while they set up a method on a page in the login layout.
+Nobody is logged in until a method is on.
+
+The steps are:
+
+1. The user enters their password. Your provider lists a **proof method**
+   for them, for example a code emailed to the account's own address. The code
+   page asks for it like any other code. This stops someone who only stole
+   the password from setting up their own authenticator app.
+2. After the right code, the module sends the user to your set-up page
+   (`twoFactor.enrolment.event`).
+3. Your page sets up a method in your own way, then shows a **Continue** button
+   that posts to `/login/two-factor/finish/`.
+4. The module asks your provider again. When set-up is done, the login ends and
+   the user goes to the page they first asked for.
+
+Turn it on by naming your set-up page and adding `ITwoFactorEnrolment` to your
+provider:
+
+```cfc
+"twoFactor": {
+    "provider": "TwoFactorProvider@myapp",
+    "enrolment": { "event": "security.setup" }
+}
+```
+
+```cfc
+component
+    implements="cblogin.interfaces.ITwoFactorProvider,cblogin.interfaces.ITwoFactorEnrolment"
+    singleton
+{
+    /**
+     * True when this user must set up 2FA before the login can end.
+     *
+     * @user    The user who passed the first step.
+     * @context How the user got this far. `via` is "password" or "sso".
+     */
+    boolean function requiresEnrolment( required any user, required struct context ) {
+        // Throw if you cannot read the user's status. Never answer false then.
+        return policy.mustUseTwoFactor( arguments.user ) && !hasConfirmedMethod( arguments.user );
+    }
+
+    // ... getMethods(), sendCode() and verifyCode() as above. For a user who must
+    // set up 2FA, getMethods() returns the proof method.
+}
+```
+
+Your provider must:
+
+- **Return `true` or `false` and nothing else.** Any other value refuses the
+  login. On Adobe ColdFusion, `return a && b` can return one of the operands
+  (for example a number from `findNoCase()`), so write
+  `return ( a && b ) ? true : false;`.
+- **Throw when it cannot read the user's status.** Answering false logs the
+  user in on the password alone.
+- **Keep listing the proof method** while it is send-limited or locked out. If
+  `getMethods()` returns nothing, the module sends the user back to the login
+  form rather than skip the proof.
+- **Skip the proof only when emailed codes are the only set-up you offer.**
+  When `getMethods()` returns no methods and `requiresEnrolment()` returns true,
+  the user goes straight to the set-up page after the password. Setting up
+  email codes proves the mailbox anyway. With any other method on offer, that
+  would let a stolen password add the thief's authenticator app.
+- **Never count the proof code as a confirmed method.**
+
+Copy `ITwoFactorEnrolmentComplianceTest` from the module's test harness into
+your own test suite.
+
+#### Build the set-up page
+
+Your set-up page runs before anyone is logged in, so it differs from your
+account screens:
+
+- **Get the user from `LoginService.getPendingEnrolment()`, never from cbAuth.**
+  It returns `{}` when there is nothing to set up. Otherwise it returns
+  `{ user, via, verifiedMethodId, enrolmentId, expiresAt }`. `verifiedMethodId`
+  is the method whose code was accepted, and is empty when no code was asked
+  for.
+- **Pass `enrolmentId` back with every form**, and call
+  `getPendingEnrolment( rc.enrolmentId )` on every post. That way a password
+  typed in a second tab cannot switch the account between two set-up steps.
+  Keep any session state of your own (a new secret, a phone number) under the
+  same `enrolmentId`.
+- **Do not mark the handler `secured`**, because the user is not logged in.
+  Make every state-changing action POST-only.
+- **Run the login security check.** Announce `onLoginSecurityCheck` at the
+  start of each action, and stop when `prc.blocked` is true. Send
+  `Cache-Control: no-store`, because the page can show a secret key.
+- **Leave wrong set-up codes to your provider's lockout.** They are not login
+  attempts.
+- **Render under the login layout** with `applyLayout()` (see "Use the login
+  layout from another module").
+- **Make "Cancel" a logout form** (POST `/login/logout/`). Logging out ends the
+  pending login.
+- **End with a POST form to `/login/two-factor/finish/`** that carries
+  `enrolmentId`. Finishing changes state, so it cannot be a link or a redirect.
+
+```cfc
+function index( event, rc, prc ) {
+    announce( "onLoginSecurityCheck", {} );
+    if ( prc.keyExists( "blocked" ) && prc.blocked ) { return; }
+
+    prc.enrolment = loginService.getPendingEnrolment();
+    if ( prc.enrolment.isEmpty() ) {
+        relocate( "cblogin:main.index" );
+        return;
+    }
+
+    event.setHTTPHeader( name = "Cache-Control", value = "no-store" );
+    loginService.applyLayout( event, prc );
+    event.setView( "security/setup" );
+}
+```
+
+How it behaves:
+
+- **Nothing is announced until the login ends.** An accepted proof code writes
+  one audit row ("Two-factor code accepted (email-proof), set-up required"),
+  recorded as a success so it does not count against the visitor's IP. A
+  finished set-up announces a successful login: "Login Successful (two-factor
+  set up)". A finish before set-up is done writes a failed audit row, which
+  counts toward the IP throttle like any other failure, and is not announced.
+- **The set-up page has a fixed time limit**
+  (`twoFactor.enrolment.pendingSeconds`). After it, the user starts again at
+  the password form.
+- **A provider that fails refuses the login**, the same as for codes.
+- **Passkey sign-in and remember-me skip this step.** A passkey sign-in is
+  already two factors, and a remember-me cookie logs the user straight in.
+  Keep a check in your own application as a backstop for them, and for
+  sessions that started before the requirement was added.
 
 ## Passkeys
 
@@ -1225,6 +1369,14 @@ if ( wirebox.containsInstance( "LoginService@cblogin" )
 `prc.settings`, `prc.theme` and `prc.securityHeaders`, sends the security
 headers, and sets up `prc.scripts` and `prc.styles`. Write your view with the
 kit markup and `p = prc.theme.prefix` (see "Write markup for the kit").
+
+To load your own script, append its URL to `prc.scripts`. A plain string is
+loaded as a classic script. An ES module, such as your module's Vite bundle,
+needs a struct:
+
+```cfc
+prc.scripts.append( { "src" : mixr( moduleName = "mymodule" ).bundle( "resources/js/setup.js" ).js, "type" : "module" } );
+```
 
 A plain `event.setLayout( "cblogin" )` does not work from another module.
 `setLayout()` looks inside the calling module, and the login layout file is

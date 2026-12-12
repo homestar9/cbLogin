@@ -192,7 +192,14 @@ component {
                 provider       = "", // WireBox name of a host component implementing cblogin.interfaces.ITwoFactorProvider
                 header         = "Two-Step Verification",
                 title          = "Verify",
-                pendingSeconds = 300 // how long a correct password stays valid while waiting for the code
+                pendingSeconds = 300, // how long a correct password stays valid while waiting for the code
+                // Required set-up at login. Empty `event` = off. When set, the provider must
+                // also implement cblogin.interfaces.ITwoFactorEnrolment, and a user it says
+                // must set up 2FA is sent to this host event (or URL) before the login ends.
+                enrolment = {
+                    event          = "",
+                    pendingSeconds = 600 // fixed window for the set-up page; never extended
+                }
             },
             // Passkey sign-in (WebAuthn). The module owns the button, the challenge and the
             // sign-in route; the host's provider owns the WebAuthn checks and the stored

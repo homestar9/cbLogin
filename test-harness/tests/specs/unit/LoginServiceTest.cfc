@@ -106,6 +106,8 @@ component extends="tests.resources.BaseUnitSpec" {
                     mockStorage.$( "delete", true );
 
                     model.$( "hasTwoFactorProvider", true );
+                    // The harness turns required set-up at login on; these specs are about codes.
+                    model.$( "hasTwoFactorEnrolment", false );
                     model.$( "getTwoFactorProvider", mockProvider );
                     model.$( "getPendingStorage", mockStorage );
 
@@ -239,6 +241,191 @@ component extends="tests.resources.BaseUnitSpec" {
                     } ).toThrow( type = "twoFactorUnavailable" );
 
                     expect( mockAuth.$count( "authenticate" ) ).toBe( 0 );
+                } );
+
+            } );
+
+            describe( "required two-factor set-up at login", function() {
+
+                beforeEach( function( currentSpec ) {
+                    variables.mockProvider = createStub();
+                    variables.mockStorage  = createStub();
+                    mockStorage.$( "set", mockStorage );
+                    mockStorage.$( "delete", true );
+
+                    model.$( "hasTwoFactorProvider", true );
+                    model.$( "hasTwoFactorEnrolment", true );
+                    model.$( "getTwoFactorProvider", mockProvider );
+                    model.$( "getPendingStorage", mockStorage );
+                    model.$( "epochSeconds", 1000 );
+
+                    variables.user = createStub();
+                    user.$( "canAuthenticate", true );
+                    user.$( "getId", 42 );
+
+                    mockUserSvc.$( "isValidCredentials", true );
+                    mockUserSvc.$( "retrieveUserByUsername", user );
+
+                    mockAuth.$( "authenticate" );
+                    mockAuth.$( "getUser", user );
+                    mockAuth.$( "logout" );
+                    mockAuth.$( "login" );
+                } );
+
+                it( "requiresTwoFactorEnrolment() returns a strict true or false from the provider", function() {
+                    mockProvider.$( "requiresEnrolment", true );
+                    expect( model.requiresTwoFactorEnrolment( user, { via: "password" } ) ).toBeTrue();
+
+                    mockProvider.$( "requiresEnrolment", false );
+                    expect( model.requiresTwoFactorEnrolment( user, { via: "password" } ) ).toBeFalse();
+                } );
+
+                it( "requiresTwoFactorEnrolment() accepts a comparison result (Adobe prints it YES or NO)", function() {
+                    mockProvider.$( "requiresEnrolment", ( 1 == 1 ) );
+                    expect( model.requiresTwoFactorEnrolment( user, { via: "password" } ) ).toBeTrue();
+
+                    mockProvider.$( "requiresEnrolment", !( 1 == 1 ) );
+                    expect( model.requiresTwoFactorEnrolment( user, { via: "password" } ) ).toBeFalse();
+                } );
+
+                it( "requiresTwoFactorEnrolment() returns false, and never asks, when set-up is off", function() {
+                    model.$( "hasTwoFactorEnrolment", false );
+                    mockProvider.$( "requiresEnrolment", true );
+
+                    expect( model.requiresTwoFactorEnrolment( user, { via: "password" } ) ).toBeFalse();
+                    expect( mockProvider.$count( "requiresEnrolment" ) ).toBe( 0 );
+                } );
+
+                for ( var answer in [ "yes", "no", 1, 0, "maybe", "" ] ) {
+                    it(
+                        title = "requiresTwoFactorEnrolment() FAILS CLOSED on the loose answer '#answer#'",
+                        data  = { "answer" : answer },
+                        body  = function( data ) {
+                            mockProvider.$( "requiresEnrolment", data.answer );
+
+                            expect( function() {
+                                model.requiresTwoFactorEnrolment( user, { via: "password" } );
+                            } ).toThrow( type = "twoFactorUnavailable" );
+                        }
+                    );
+                }
+
+                it( "requiresTwoFactorEnrolment() FAILS CLOSED on a struct", function() {
+                    mockProvider.$( "requiresEnrolment", { required: false } );
+
+                    expect( function() {
+                        model.requiresTwoFactorEnrolment( user, { via: "password" } );
+                    } ).toThrow( type = "twoFactorUnavailable" );
+                } );
+
+                it( "requiresTwoFactorEnrolment() FAILS CLOSED when the provider throws", function() {
+                    mockProvider.$( "requiresEnrolment" ).$throws( type = "Boom", message = "storage down" );
+
+                    expect( function() {
+                        model.requiresTwoFactorEnrolment( user, { via: "password" } );
+                    } ).toThrow( type = "twoFactorUnavailable" );
+                } );
+
+                it( "requiresTwoFactorEnrolment() FAILS CLOSED when the provider lacks the method", function() {
+                    // A plain stub with no requiresEnrolment(): the setting is the switch.
+                    expect( function() {
+                        model.requiresTwoFactorEnrolment( user, { via: "password" } );
+                    } ).toThrow( type = "twoFactorUnavailable" );
+                } );
+
+                it( "holds a user with no methods who must set up 2FA in the enrol stage, sending no code", function() {
+                    mockProvider.$( "getMethods", [] );
+                    mockProvider.$( "requiresEnrolment", true );
+                    mockProvider.$( "sendCode", true );
+
+                    expect( function() {
+                        model.authenticate( "admin@domain.com", "adminPassword" );
+                    } ).toThrow( type = "twoFactorRequired" );
+
+                    expect( mockAuth.$count( "authenticate" ) ).toBe( 0 );
+                    expect( mockProvider.$count( "sendCode" ) ).toBe( 0 );
+
+                    var pending = mockStorage.$callLog().set[ 1 ][ 2 ];
+                    expect( pending.stage ).toBe( "enrol" );
+                    expect( pending.enrolmentId ).notToBeEmpty();
+                    expect( pending.verifiedMethodId ).toBe( "" );
+                    expect( pending.methodId ).toBe( "" );
+                    expect( pending.userId ).toBe( 42 );
+                } );
+
+                it( "logs a user with no methods in as before when the provider requires no set-up", function() {
+                    mockProvider.$( "getMethods", [] );
+                    mockProvider.$( "requiresEnrolment", false );
+
+                    model.authenticate( "admin@domain.com", "adminPassword" );
+
+                    expect( mockAuth.$once( "authenticate" ) ).toBeTrue();
+                    expect( mockStorage.$count( "set" ) ).toBe( 0 );
+                } );
+
+                it( "asks a user with methods for a code first, without asking about set-up yet", function() {
+                    mockProvider.$( "getMethods", [ { id: "email-proof" } ] );
+                    mockProvider.$( "requiresEnrolment", true );
+
+                    expect( function() {
+                        model.authenticate( "admin@domain.com", "adminPassword" );
+                    } ).toThrow( type = "twoFactorRequired" );
+
+                    expect( mockProvider.$count( "requiresEnrolment" ) ).toBe( 0 );
+                    var pending = mockStorage.$callLog().set[ 1 ][ 2 ];
+                    expect( pending.stage ).toBe( "code" );
+                    expect( pending ).notToHaveKey( "enrolmentId" );
+                } );
+
+                it( "beginTwoFactorEnrolment() moves a pending login to the enrol stage with a fresh id and a fixed expiry", function() {
+                    mockStorage.$( "get", { userId: 42, via: "password", expiresAt: 1300, stage: "code", methodId: "email-proof" } );
+                    var settings = getInstance( "coldbox:moduleSettings:cblogin" );
+
+                    model.beginTwoFactorEnrolment( "email-proof" );
+
+                    var saved = mockStorage.$callLog().set[ 1 ][ 2 ];
+                    expect( saved.stage ).toBe( "enrol" );
+                    expect( saved.verifiedMethodId ).toBe( "email-proof" );
+                    expect( saved.enrolmentId ).notToBeEmpty();
+                    expect( saved.expiresAt ).toBe( 1000 + settings.twoFactor.enrolment.pendingSeconds );
+                    expect( saved.userId ).toBe( 42 );
+                } );
+
+                it( "getTwoFactorStage() reads a missing or unknown stage as the code stage", function() {
+                    expect( model.getTwoFactorStage( {} ) ).toBe( "code" );
+                    expect( model.getTwoFactorStage( { stage: "code" } ) ).toBe( "code" );
+                    expect( model.getTwoFactorStage( { stage: "ENROLX" } ) ).toBe( "code" );
+                    expect( model.getTwoFactorStage( { stage: [ "enrol" ] } ) ).toBe( "code" );
+                    expect( model.getTwoFactorStage( { stage: "enrol" } ) ).toBe( "enrol" );
+                } );
+
+                it( "updatePendingTwoFactor() changes only methodId, sendFailed, target and rememberMe", function() {
+                    mockStorage.$( "get", { userId: 42, via: "password", expiresAt: 1001, stage: "code", methodId: "totp", sendFailed: false, target: "", rememberMe: false } );
+
+                    model.updatePendingTwoFactor( {
+                        stage            : "enrol",
+                        userId           : 9,
+                        via              : "passkey",
+                        expiresAt        : 999999,
+                        enrolmentId      : "forged",
+                        verifiedMethodId : "totp",
+                        methodId         : "email",
+                        sendFailed       : true,
+                        target           : "/admin/",
+                        rememberMe       : true
+                    } );
+
+                    var saved = mockStorage.$callLog().set[ 1 ][ 2 ];
+                    expect( saved.stage ).toBe( "code" );
+                    expect( saved.userId ).toBe( 42 );
+                    expect( saved.via ).toBe( "password" );
+                    expect( saved.expiresAt ).toBe( 1001 );
+                    expect( saved ).notToHaveKey( "enrolmentId" );
+                    expect( saved ).notToHaveKey( "verifiedMethodId" );
+                    expect( saved.methodId ).toBe( "email" );
+                    expect( saved.sendFailed ).toBeTrue();
+                    expect( saved.target ).toBe( "/admin/" );
+                    expect( saved.rememberMe ).toBeTrue();
                 } );
 
             } );

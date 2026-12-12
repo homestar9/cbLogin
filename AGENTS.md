@@ -26,10 +26,10 @@ Both columns are correct. Leave the right-hand column alone when you see it.
 
 ```
 ModuleConfig.cfc            settings (settingDefaults), WireBox bindings, interception points
-config/Router.cfc           /login, /login/reset, /login/update, /login/two-factor, /login/passkey, /login/sso, /logout
+config/Router.cfc           /login, /login/reset, /login/update, /login/two-factor (+ /send, /finish), /login/passkey, /login/sso, /logout
 handlers/                   BaseHandler, Main, Reset, Update, TwoFactor, Passkeys, Sso, Logout, Errors, Widgets
 interceptors/LoginSecurity  the only interceptor: remember-me recall, throttling, audit writes
-interfaces/                 ILoginUser, ILoginAuditService, IHumanVerifier, ILoginThemeProvider, ITwoFactorProvider, IPasskeyProvider, ISsoProvider
+interfaces/                 ILoginUser, ILoginAuditService, IHumanVerifier, ILoginThemeProvider, ITwoFactorProvider, ITwoFactorEnrolment, IPasskeyProvider, ISsoProvider
 models/LoginService.cfc     the orchestrator; every handler delegates here
 models/AccentPalette.cfc    styling.accent -> the kit's accent ramp
 models/testing/             mock verifier, theme, two-factor, passkey and SSO providers (specs only)
@@ -66,7 +66,7 @@ A host MUST provide:
 - A User that implements `cblogin.interfaces.ILoginUser`. Its `canAuthenticate()` is the one gate applied to every way in, including remember-me recall.
 - A `cblogin.interfaces.ILoginAuditService`, named in `settings.auditService`. There is no default. `LoginService.getAuditService()` throws `login.MissingAuditService` on the first login request, not at boot.
 
-A host MAY set `security.humanVerifier`, `twoFactor.provider`, `themeProvider`, `email.linkBaseUrl`, `views.*` and `styling.*`. `docs/configuration.md` documents each one, including the interception points and their data shapes. Changing a data shape is a breaking change.
+A host MAY set `security.humanVerifier`, `twoFactor.provider`, `twoFactor.enrolment.event`, `themeProvider`, `email.linkBaseUrl`, `views.*` and `styling.*`. `docs/configuration.md` documents each one, including the interception points and their data shapes. Changing a data shape is a breaking change.
 
 Every host interface has a compliance spec in `test-harness/tests/specs/unit/interfaces/`. Hosts copy these, so a new interface ships with one.
 
@@ -93,6 +93,7 @@ These apply everywhere in the repo.
    | Theme, colour mode, class prefix | `LoginService.resolveTheme()` |
    | Layout setup for any page | `LoginService.applyLayout()` |
    | Finishing a login from a new way in | `LoginService.completeLogin()` |
+   | Who a host set-up page acts for during a pending login | `LoginService.getPendingEnrolment()` |
    | The human check | `BaseHandler.verifyHumanOrFail()` |
 
 5. **The module serves all of its own assets.** No CDN tag, no third-party URL, no inline `<script>`. Hosts rely on the login pages working under `default-src 'self'`.

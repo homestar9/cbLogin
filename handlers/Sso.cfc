@@ -171,7 +171,7 @@ component
                     username = user.getUsername(),
                     success  = true,
                     event    = event.getCurrentEvent(),
-                    message  = "SSO accepted, two-factor code required"
+                    message  = "SSO accepted, two-factor #twoFactorStep()# required"
                 );
 
                 relocate( event = "#prc.entryPoint#.two-factor." );

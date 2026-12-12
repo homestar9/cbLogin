@@ -8,7 +8,10 @@ component
         { id: 1, emailAddress: "admin@domain.com", password: "adminPassword" },
         { id: 2, emailAddress: "user@domain.com", password: "userPassword" },
         // Enrolled in MockTwoFactorProvider@cblogin: the only harness user with a second login step.
-        { id: 3, emailAddress: "twofactor@domain.com", password: "twoFactorPassword" }
+        { id: 3, emailAddress: "twofactor@domain.com", password: "twoFactorPassword" },
+        // Has no 2FA yet. The browser specs name it in the mock's mustEnrolUsernames
+        // (/main/browserEnrolUser) to walk through required set-up at login.
+        { id: 4, emailAddress: "enrol@domain.com", password: "enrolPassword" }
     ];
     
     

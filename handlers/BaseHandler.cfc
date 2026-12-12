@@ -207,4 +207,15 @@ component {
     }
 
 
+    /**
+     * twoFactorStep
+     *
+     * Names what the pending login waits on, for audit messages: "code" on
+     * the code page, "set-up" when the host's set-up page comes next.
+     */
+    private string function twoFactorStep() {
+        return loginService.getTwoFactorStage( loginService.getPendingTwoFactor() ) == "enrol" ? "set-up" : "code";
+    }
+
+
 }
