@@ -347,7 +347,8 @@ component {
                 maxSeconds =  1800, // (1800 = 30 minutes) number of seconds to count failed login attempts
                 blockSeconds = 3600, // (3600 = 60 minutes) number of seconds to block the ip address
                 trustUpstream = false, // trust a proxy header for the client ip address. Only behind a proxy you control.
-                upstreamIpHeader = "" // header read when trustUpstream is true; its rightmost entry is used. Empty = X-Forwarded-For. Behind a CDN + load balancer, name the CDN's header (e.g. CF-Connecting-IP)
+                upstreamIpHeader = "", // header read when trustUpstream is true; its rightmost entry is used. Empty = X-Forwarded-For. Behind a CDN + load balancer, name the CDN's header (e.g. CF-Connecting-IP)
+                rotateSessionId = true // give the session a new id at login and when a login is pending (session fixation). false only for hosts that write their own session cookies
             },
             // Response security headers sent on every page that renders the login layout.
             // Each key is one header, and an EMPTY STRING means "do not send that header".

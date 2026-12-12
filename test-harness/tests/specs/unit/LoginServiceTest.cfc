@@ -45,54 +45,108 @@ component extends="tests.resources.BaseUnitSpec" {
                 variables.model.$( "getRemember", variables.mockRemember );
                 variables.model.$( "getUserService", variables.mockUserSvc );
                 variables.model.$( "getIpAddress", "10.0.0.7" );
+
+                // sessionRotate() would rotate the test runner's own session. The rotation
+                // itself is covered by the "rotateSessionId()" specs and over the wire in MainTest.
+                variables.model.$( "rotateSessionId" );
+                // cbAuth's authentication events, announced by authenticate().
+                variables.mockInterceptors = createStub();
+                variables.mockInterceptors.$( "announce" );
+                variables.model.$property( "interceptorService", "variables", variables.mockInterceptors );
             } );
 
             describe( "authenticate()", function() {
 
-                // The harness configures a two-factor provider. These specs pin the
-                // path every host without one takes, which must stay exactly as it was.
+                // The path every host without a second step takes. The harness configures
+                // a two-factor provider, so it is switched off here.
                 beforeEach( function( currentSpec ) {
                     model.$( "hasTwoFactorProvider", false );
+
+                    variables.mockStorage = createStub();
+                    mockStorage.$( "set", mockStorage );
+                    mockStorage.$( "delete", true );
+                    model.$( "getPendingStorage", mockStorage );
+
+                    variables.user = createStub();
+                    user.$( "canAuthenticate", true );
+                    user.$( "getId", 42 );
+
+                    mockUserSvc.$( "isValidCredentials", true );
+                    mockUserSvc.$( "retrieveUserByUsername", user );
+
+                    // Registered so a call count of zero reads 0, not -1.
+                    mockAuth.$( "authenticate" );
+                    mockAuth.$( "login" );
+                    mockAuth.$( "logout" );
+                    model.$( "rememberMe" );
                 } );
 
-                it( "delegates valid credentials to cbAuth and honors canAuthenticate=true", function() {
-                    var user = createStub();
-                    user.$( "canAuthenticate", true );
+                it( "checks the password ONCE and never calls the authentication service's authenticate()", function() {
+                    model.authenticate( "admin@domain.com", "adminPassword" );
 
-                    mockAuth.$( "authenticate" );
-                    mockAuth.$( "getUser", user );
-                    mockAuth.$( "logout" );
+                    expect( mockUserSvc.$count( "isValidCredentials" ) ).toBe( 1 );
+                    expect( mockAuth.$count( "authenticate" ) ).toBe( 0 );
+                    expect( mockAuth.$once( "login" ) ).toBeTrue();
+                    expect( mockAuth.$callLog().login[ 1 ][ 1 ] ).toBe( user );
+                } );
 
-                    expect( function() {
-                        model.authenticate( "admin@domain.com", "adminPassword" );
-                    } ).notToThrow();
+                it( "ends in completeLogin(), which rotates the session id before login()", function() {
+                    model.authenticate( "admin@domain.com", "adminPassword" );
 
-                    expect( mockAuth.$once( "authenticate" ) ).toBeTrue();
+                    expect( model.$once( "rotateSessionId" ) ).toBeTrue();
                     expect( mockAuth.$count( "logout" ) ).toBe( 0, "should not log out on success" );
                 } );
 
-                it( "throws notAuthenticatable and rolls back when canAuthenticate=false", function() {
-                    var user = createStub();
-                    user.$( "canAuthenticate", false );
+                it( "announces cbAuth's events with cbAuth's data on a right password", function() {
+                    model.authenticate( "admin@domain.com", "adminPassword" );
 
-                    mockAuth.$( "authenticate" );
-                    mockAuth.$( "getUser", user );
-                    mockAuth.$( "logout" );
+                    var calls = mockInterceptors.$callLog().announce;
+                    expect( calls.map( function( call ) { return call[ 1 ]; } ) )
+                        .toBe( [ "preAuthentication", "postAuthentication" ] );
+
+                    expect( calls[ 1 ][ 2 ] ).toBe( { "username" : "admin@domain.com", "password" : "adminPassword" } );
+
+                    var post = calls[ 2 ][ 2 ];
+                    expect( post.keyList().listSort( "textnocase" ) ).toBe( "password,requestStorage,sessionStorage,user,username" );
+                    expect( post.user ).toBe( user );
+                    expect( post.username ).toBe( "admin@domain.com" );
+                } );
+
+                it( "announces onInvalidCredentials and throws InvalidCredentials on a wrong password", function() {
+                    mockUserSvc.$( "isValidCredentials", false );
+
+                    expect( function() {
+                        model.authenticate( "admin@domain.com", "wrong" );
+                    } ).toThrow( type = "invalidCredentials" );
+
+                    var calls = mockInterceptors.$callLog().announce;
+                    expect( calls.map( function( call ) { return call[ 1 ]; } ) )
+                        .toBe( [ "preAuthentication", "onInvalidCredentials" ] );
+                    expect( calls[ 2 ][ 2 ] ).toBe( { "username" : "admin@domain.com", "password" : "wrong" } );
+
+                    expect( mockUserSvc.$count( "isValidCredentials" ) ).toBe( 1 );
+                    expect( mockAuth.$count( "login" ) ).toBe( 0 );
+                    expect( model.$count( "rotateSessionId" ) ).toBe( 0, "a wrong password must not rotate the session" );
+                } );
+
+                it( "throws notAuthenticatable BEFORE anyone is logged in when canAuthenticate=false", function() {
+                    user.$( "canAuthenticate", false );
 
                     expect( function() {
                         model.authenticate( "admin@domain.com", "adminPassword" );
                     } ).toThrow( type = "notAuthenticatable" );
 
-                    expect( mockAuth.$once( "logout" ) ).toBeTrue( "should log out the half-authenticated user" );
+                    expect( mockAuth.$count( "login" ) ).toBe( 0 );
+                    expect( mockAuth.$count( "logout" ) ).toBe( 0, "nobody was logged in, so nobody is logged out" );
+                    expect( model.$count( "rotateSessionId" ) ).toBe( 0 );
                 } );
 
-                it( "lets cbAuth's invalidCredentials bubble up untouched", function() {
-                    mockAuth.$( "authenticate" ).$args( "admin@domain.com", "wrong" )
-                        .$throws( type = "invalidCredentials", message = "bad creds" );
+                it( "saves a remember-me token only when the context asks for one", function() {
+                    model.authenticate( "admin@domain.com", "adminPassword" );
+                    expect( model.$count( "rememberMe" ) ).toBe( 0 );
 
-                    expect( function() {
-                        model.authenticate( "admin@domain.com", "wrong" );
-                    } ).toThrow( type = "invalidCredentials" );
+                    model.authenticate( "admin@domain.com", "adminPassword", { rememberMe : true } );
+                    expect( model.$once( "rememberMe" ) ).toBeTrue();
                 } );
 
             } );
@@ -132,9 +186,11 @@ component extends="tests.resources.BaseUnitSpec" {
                         model.authenticate( "admin@domain.com", "adminPassword" );
                     } ).toThrow( type = "twoFactorRequired" );
 
-                    // The whole point: cbAuth never ran, so no session was started.
+                    // The whole point: nobody is logged in yet.
                     expect( mockAuth.$count( "authenticate" ) ).toBe( 0 );
                     expect( mockAuth.$count( "login" ) ).toBe( 0 );
+                    // The password is checked once (LOGIN-13).
+                    expect( mockUserSvc.$count( "isValidCredentials" ) ).toBe( 1 );
 
                     var pending = mockStorage.$callLog().set[ 1 ][ 2 ];
                     expect( pending.userId ).toBe( 42 );
@@ -143,6 +199,40 @@ component extends="tests.resources.BaseUnitSpec" {
                     expect( pending ).notToHaveKey( "password" );
                     // Not a delivered method, so nothing is sent.
                     expect( mockProvider.$count( "sendCode" ) ).toBe( 0 );
+                } );
+
+                it( "rotates the session id before it stores the pending login", function() {
+                    mockProvider.$( "getMethods", [ { id: "totp" } ] );
+
+                    expect( function() {
+                        model.authenticate( "admin@domain.com", "adminPassword" );
+                    } ).toThrow( type = "twoFactorRequired" );
+
+                    // A pending login is already a privilege: the enrol stage owes no code.
+                    expect( model.$once( "rotateSessionId" ) ).toBeTrue();
+                } );
+
+                it( "keeps the context's target and remember-me choice on the pending login", function() {
+                    mockProvider.$( "getMethods", [ { id: "totp" } ] );
+
+                    expect( function() {
+                        model.authenticate( "admin@domain.com", "adminPassword", { rememberMe : true, target : "/admin/" } );
+                    } ).toThrow( type = "twoFactorRequired" );
+
+                    var pending = mockStorage.$callLog().set[ 1 ][ 2 ];
+                    expect( pending.target ).toBe( "/admin/" );
+                    expect( pending.rememberMe ).toBeTrue();
+                } );
+
+                it( "announces postAuthentication for a user who still owes a code", function() {
+                    mockProvider.$( "getMethods", [ { id: "totp" } ] );
+
+                    expect( function() {
+                        model.authenticate( "admin@domain.com", "adminPassword" );
+                    } ).toThrow( type = "twoFactorRequired" );
+
+                    expect( mockInterceptors.$callLog().announce.map( function( call ) { return call[ 1 ]; } ) )
+                        .toBe( [ "preAuthentication", "postAuthentication" ] );
                 } );
 
                 it( "tells the provider the user came in by password", function() {
@@ -177,27 +267,29 @@ component extends="tests.resources.BaseUnitSpec" {
                     expect( mockStorage.$callLog().set[ 1 ][ 2 ].sendFailed ).toBeTrue();
                 } );
 
-                it( "uses cbAuth as before for a user with no methods", function() {
+                it( "logs a user with no methods in, checking the password once", function() {
                     mockProvider.$( "getMethods", [] );
 
                     expect( function() {
                         model.authenticate( "admin@domain.com", "adminPassword" );
                     } ).notToThrow();
 
-                    expect( mockAuth.$once( "authenticate" ) ).toBeTrue();
+                    expect( mockAuth.$once( "login" ) ).toBeTrue();
+                    expect( mockAuth.$count( "authenticate" ) ).toBe( 0 );
+                    expect( mockUserSvc.$count( "isValidCredentials" ) ).toBe( 1 );
                     expect( mockStorage.$count( "set" ) ).toBe( 0 );
                 } );
 
-                it( "uses cbAuth as before for a wrong password, and never asks the provider", function() {
+                it( "never asks the provider about a wrong password, and checks it once", function() {
                     mockUserSvc.$( "isValidCredentials", false );
                     mockProvider.$( "getMethods", [ { id: "totp" } ] );
-                    mockAuth.$( "authenticate" ).$throws( type = "invalidCredentials", message = "bad creds" );
 
                     expect( function() {
                         model.authenticate( "admin@domain.com", "wrong" );
                     } ).toThrow( type = "invalidCredentials" );
 
                     expect( mockProvider.$count( "getMethods" ) ).toBe( 0 );
+                    expect( mockUserSvc.$count( "isValidCredentials" ) ).toBe( 1 );
                 } );
 
                 it( "never challenges a user that canAuthenticate() denies", function() {
@@ -211,6 +303,7 @@ component extends="tests.resources.BaseUnitSpec" {
 
                     expect( mockProvider.$count( "getMethods" ) ).toBe( 0 );
                     expect( mockProvider.$count( "sendCode" ) ).toBe( 0 );
+                    expect( mockAuth.$count( "login" ) ).toBe( 0 );
                 } );
 
                 it( "FAILS CLOSED when the provider throws", function() {
@@ -220,7 +313,7 @@ component extends="tests.resources.BaseUnitSpec" {
                         model.authenticate( "admin@domain.com", "adminPassword" );
                     } ).toThrow( type = "twoFactorUnavailable" );
 
-                    expect( mockAuth.$count( "authenticate" ) ).toBe( 0, "a broken provider must never fall back to a password-only login" );
+                    expect( mockAuth.$count( "login" ) ).toBe( 0, "a broken provider must never fall back to a password-only login" );
                 } );
 
                 it( "FAILS CLOSED when the provider returns something that is not an array", function() {
@@ -230,7 +323,7 @@ component extends="tests.resources.BaseUnitSpec" {
                         model.authenticate( "admin@domain.com", "adminPassword" );
                     } ).toThrow( type = "twoFactorUnavailable" );
 
-                    expect( mockAuth.$count( "authenticate" ) ).toBe( 0 );
+                    expect( mockAuth.$count( "login" ) ).toBe( 0 );
                 } );
 
                 it( "FAILS CLOSED when a method has no usable id", function() {
@@ -240,7 +333,7 @@ component extends="tests.resources.BaseUnitSpec" {
                         model.authenticate( "admin@domain.com", "adminPassword" );
                     } ).toThrow( type = "twoFactorUnavailable" );
 
-                    expect( mockAuth.$count( "authenticate" ) ).toBe( 0 );
+                    expect( mockAuth.$count( "login" ) ).toBe( 0 );
                 } );
 
             } );
@@ -359,7 +452,7 @@ component extends="tests.resources.BaseUnitSpec" {
 
                     model.authenticate( "admin@domain.com", "adminPassword" );
 
-                    expect( mockAuth.$once( "authenticate" ) ).toBeTrue();
+                    expect( mockAuth.$once( "login" ) ).toBeTrue();
                     expect( mockStorage.$count( "set" ) ).toBe( 0 );
                 } );
 
@@ -409,7 +502,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     expect( mockStorage.$count( "set" ) ).toBe( 0, "a device code proves the inbox, not a second factor" );
                 } );
 
-                it( "updatePendingTwoFactor() changes only methodId, sendFailed, target and rememberMe", function() {
+                it( "updatePendingTwoFactor() changes only methodId and sendFailed", function() {
                     mockStorage.$( "get", { userId: 42, via: "password", expiresAt: 1001, stage: "code", methodId: "totp", sendFailed: false, target: "", rememberMe: false } );
 
                     model.updatePendingTwoFactor( {
@@ -434,8 +527,9 @@ component extends="tests.resources.BaseUnitSpec" {
                     expect( saved ).notToHaveKey( "verifiedMethodId" );
                     expect( saved.methodId ).toBe( "email" );
                     expect( saved.sendFailed ).toBeTrue();
-                    expect( saved.target ).toBe( "/admin/" );
-                    expect( saved.rememberMe ).toBeTrue();
+                    // Set once by storePendingLogin(), from authenticate()'s context.
+                    expect( saved.target ).toBe( "" );
+                    expect( saved.rememberMe ).toBeFalse();
                 } );
 
             } );
@@ -567,7 +661,83 @@ component extends="tests.resources.BaseUnitSpec" {
                     } ).toThrow( type = "notAuthenticatable" );
 
                     expect( mockAuth.$count( "login" ) ).toBe( 0 );
+                    expect( model.$count( "rotateSessionId" ) ).toBe( 0 );
                     expect( deletedKeys() ).toBe( [ "login__pendingTwoFactor", "login__twoFactorSetupStep", "login__deviceCode", "login__pendingSso" ] );
+                } );
+
+                it( "completeLogin() clears the pending state, THEN rotates the session id, THEN logs in", function() {
+                    // With cache-backed storage the old id's data is left behind, not moved,
+                    // so it must be cleared before the rotation. postLogin must see the new id.
+                    // Each callback records how many rotations had happened by then.
+                    var log = { "clears" : [], "logins" : [] };
+                    var user = createStub();
+                    user.$( "canAuthenticate", true );
+                    mockStorage.$( "delete" ).$callback( function() { log.clears.append( model.$count( "rotateSessionId" ) ); return true; } );
+                    mockAuth.$( "login" ).$callback( function() { log.logins.append( model.$count( "rotateSessionId" ) ); return user; } );
+
+                    model.completeLogin( user, { via: "passkey" } );
+
+                    expect( model.$once( "rotateSessionId" ) ).toBeTrue();
+                    expect( log.clears ).notToBeEmpty();
+                    expect( log.clears.every( function( count ) { return count == 0; } ) ).toBeTrue( "every clear must come before the rotation" );
+                    expect( log.logins ).toBe( [ 1 ], "login() must come after the rotation" );
+                } );
+
+            } );
+
+            describe( "rotateSessionId()", function() {
+
+                beforeEach( function( currentSpec ) {
+                    // A fresh instance: the outer beforeEach stubs rotateSessionId() itself.
+                    variables.rotator = createMock( "cblogin.models.LoginService" );
+                    getWireBox().autowire( variables.rotator );
+                    variables.mockLogger = createStub();
+                    mockLogger.$( "error" );
+                    mockLogger.$( "warn" );
+                    rotator.$property( "logger", "variables", mockLogger );
+                } );
+
+                it( "calls the engine's sessionRotate()", function() {
+                    // Stubbed: the real one would rotate the test runner's session.
+                    rotator.$( "invokeSessionRotate", true );
+                    rotator.$( "warnOnce" );
+
+                    rotator.rotateSessionId();
+
+                    expect( rotator.$once( "invokeSessionRotate" ) ).toBeTrue();
+                } );
+
+                it( "FAILS OPEN: a rotation that throws is logged at error and the login goes on", function() {
+                    rotator.$( "invokeSessionRotate" ).$throws( type = "Boom", message = "no sessions" );
+
+                    expect( function() {
+                        rotator.rotateSessionId();
+                    } ).notToThrow();
+
+                    expect( mockLogger.$once( "error" ) ).toBeTrue();
+                } );
+
+                it( "warns once at error level when the session id did not change", function() {
+                    // The stub rotates nothing, as Adobe does for J2EE sessions.
+                    rotator.$( "invokeSessionRotate", true );
+                    rotator.$( "warnOnce" );
+
+                    rotator.rotateSessionId();
+
+                    expect( rotator.$once( "warnOnce" ) ).toBeTrue();
+                    expect( rotator.$callLog().warnOnce[ 1 ][ 1 ] ).toBe( "rotateSessionId.unchanged" );
+                    expect( rotator.$callLog().warnOnce[ 1 ][ 3 ] ).toBe( "error" );
+                } );
+
+                it( "does nothing when security.rotateSessionId is false", function() {
+                    var settings = duplicate( rotator.$getProperty( "settings" ) );
+                    settings.security.rotateSessionId = false;
+                    rotator.$property( propertyName = "settings", mock = settings );
+                    rotator.$( "invokeSessionRotate", true );
+
+                    rotator.rotateSessionId();
+
+                    expect( rotator.$count( "invokeSessionRotate" ) ).toBe( 0 );
                 } );
 
             } );
@@ -757,6 +927,8 @@ component extends="tests.resources.BaseUnitSpec" {
                     model.attemptRememberMeRecall( event );
 
                     expect( mockAuth.$once( "login" ) ).toBeTrue();
+                    // Recall ends in completeLogin(), so it gets a new session id too.
+                    expect( model.$once( "rotateSessionId" ) ).toBeTrue();
                     expect( mockAudit.$once( "recordAttempt" ) ).toBeTrue();
                 } );
 

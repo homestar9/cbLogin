@@ -73,7 +73,7 @@ Other modules call it to render their own events under the login layout (recipe 
 
 The module owns the step between "password accepted" and "logged in". The host's `ITwoFactorProvider` owns codes, delivery, storage and enrolment. Host-facing behavior is in `docs/configuration.md` ("Two-factor authentication").
 
-- `challengeIfSecondStepRequired()` runs BEFORE cbAuth's `authenticate()`, and only when a two-factor provider is set or device verification is on. Never call cbAuth's `authenticate()` for a user who still owes a code: it ends in `login()`, so a parallel request would be authenticated and `postLogin` would fire.
+- `authenticate()` owns the password step and never calls the authentication service's `authenticate()` (LOGIN-13). It checks the password ONCE through `isValidCredentials()`, announces cbAuth's `preAuthentication`, `onInvalidCredentials` and `postAuthentication` with cbAuth's exact data shapes (a host contract: changing a key is breaking), then runs `challengeIfSecondStepRequired()` when a two-factor provider is set or device verification is on, and ends in `completeLogin()`. Never call `login()` for a user who still owes a code: a parallel request would be authenticated and `postLogin` would fire.
 - A broken provider FAILS CLOSED (`twoFactorUnavailable`). Treating an error as "no methods" silently turns 2FA off. One malformed method also refuses the login.
 - The pending login lives in `SessionStorage@cbauth` under `PENDING_TWO_FACTOR_KEY`: `{ userId, via, expiresAt, stage, methodId, rememberMe, target, sendFailed }`, plus `enrolmentId` and `verifiedMethodId` in the enrol stage. Simple values only, with the expiry in epoch seconds, so any storage backend keeps it. Build a new one only through `storePendingLogin()`. Device verification uses it too, in stage `device` (see "Device verification").
 - `updatePendingTwoFactor()` changes only the keys in `PENDING_TWO_FACTOR_EDITABLE`. Keep it an allowlist: a denylist would let a new key such as `stage` be set by a handler.
@@ -96,14 +96,26 @@ A pending login is in stage `code` (`STAGE_CODE`, also when `stage` is missing o
 - `getPendingEnrolment()` is the host's only accessor. It clears the pending login when someone is logged in, the user is gone, or `canAuthenticate()` refuses. It compares `enrolmentId` with `compare()`.
 - `finishTwoFactorEnrolment()` requires the enrol stage and a matching non-empty `enrolmentId`, checks `canAuthenticate()`, then requires `requiresEnrolment()` to be false before `completeLogin()`. It does not announce or relocate.
 
-`completeLogin( user, context )` is the single login ending for every new way in (passkeys, SSO). Each new way in gets its own handler, routes, `settings.<feature>.provider`, mock and compliance spec, and finishes here with its own `via` value. `ITwoFactorProvider.getMethods()` receives `via`, so a host can skip the second step for a way in that already had one. Passkeys (`via: "passkey"`) skip it in the module instead, because user verification is required. `completeLogin()` does not announce or relocate; the handler does. The password path for users without 2FA deliberately does not go through it.
+`completeLogin( user, context )` is the single login ending for every way in: the password form, remember-me recall, the code pages, passkeys and SSO. It is the only caller of cbAuth's `login()`. Each new way in gets its own handler, routes, `settings.<feature>.provider`, mock and compliance spec, and finishes here with its own `via` value. `ITwoFactorProvider.getMethods()` receives `via`, so a host can skip the second step for a way in that already had one. Passkeys (`via: "passkey"`) skip it in the module instead, because user verification is required. `completeLogin()` does not announce or relocate; the handler does.
+
+## Session rotation: `rotateSessionId()`
+
+A new session id at every privilege change, against session fixation (LOGIN-14). Two call sites, nowhere else:
+
+- `completeLogin()`: clear the pending two-factor and SSO state, `canAuthenticate()`, `rotateSessionId()`, then `login()`, so `postLogin` sees the new id. A refused user is never rotated.
+- `storePendingLogin()`: clear the old pending login, `rotateSessionId()`, then write. A pending login is a privilege: the enrol stage owes no code, so a planted id could otherwise enrol the attacker's authenticator.
+
+- Order is clear, rotate, write. With `CacheStorage@cbstorages` the data is keyed by `session.sessionid` and stays under the OLD id, so anything not cleared first remains usable by whoever planted it.
+- It FAILS OPEN (rule 7): a throw is logged at error every time; an id that did not change (Adobe with J2EE sessions) is logged once through `warnOnce()`. `security.rotateSessionId = false` skips it, for hosts that write their own session cookies.
+- `invokeSessionRotate()` exists only so specs can make the built-in throw. Unit specs stub `rotateSessionId()`, and `BaseIntegrationSpec` stubs it on the singleton, because in-process requests share the runner's session. `MainTest`'s over-the-wire specs prove the real rotation.
+- Do not add call sites: after the first rotation the old id is worthless, and every rotation runs the host's session events on Lucee and BoxLang.
 
 ## Device verification
 
 The module owns the check, the code, the email and the known-device cookie; the host's `IDeviceStore` keeps known devices and counts code sends. Host-facing behavior is in `docs/configuration.md` ("Device verification"). It is a device check, never two-factor: no "two-factor" in page, email or audit text.
 
 - `DeviceVerification.cfc` is a leaf: cookie, store, codes, send cap, boot check. It never calls `LoginService`, so the two singletons never need each other. `LoginService` owns the pending login and the email.
-- `challengeIfSecondStepRequired()` checks the password once, then tries `startTwoFactorIfRequired()`, then `startDeviceVerificationIfRequired()`. Only `authenticate()` reaches it, so recall, passkeys and SSO never get a device code.
+- `challengeIfSecondStepRequired()` takes the user `authenticate()` just proved, tries `startTwoFactorIfRequired()`, then `startDeviceVerificationIfRequired()`. Only `authenticate()` calls it, so recall, passkeys and SSO never get a device code.
 - The pending login shares `PENDING_TWO_FACTOR_KEY` in stage `device` (`STAGE_DEVICE`), built by `storePendingLogin()`. The code's hash and try count live apart under `DEVICE_CODE_KEY`, so `getPendingTwoFactor()` never returns them. `clearPendingTwoFactor()` and `storePendingLogin()` delete it.
 - Order in `startDeviceVerificationIfRequired()`: `canAuthenticate()` before any email, then the known-device check, then the send cap, then the send, and only after a successful send the pending login. A denied user is never emailed.
 - The five tries are the one session counter the module keeps. It is allowed because it belongs to one code, and every new code costs a send that the STORE caps per user (`recordCodeSent()`); a session cap would reset when the password is posted again. `verifyDeviceCode()` writes the try BEFORE comparing, under a named lock per user, and deletes the hash on success so a code works once.
@@ -135,7 +147,7 @@ The module owns the `state` value and the round trip; the host's `ISsoProvider` 
 
 ## Remember-me: `attemptRememberMeRecall()`
 
-- Check `canAuthenticate()` BEFORE `auth.login()`. On a denial, forget the token (otherwise every request retries it and stacks IP failures) and record a failed attempt.
+- Check `canAuthenticate()` BEFORE `completeLogin()`. On a denial, forget the token (otherwise every request retries it and stacks IP failures) and record a failed attempt. A recall ends in `completeLogin( user, { via: "rememberMe" } )`, so it gets a new session id like any login.
 - Recall asks for no 2FA code. `completeLogin()` saves the cookie only after a code, so the cookie acts as the trusted device.
 - A missing or failing rememberMe service is a soft failure: log and return. Invalid tokens are removed; other errors leave the cookie in place.
 

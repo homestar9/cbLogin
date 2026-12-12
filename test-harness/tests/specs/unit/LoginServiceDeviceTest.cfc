@@ -101,6 +101,11 @@ component extends="tests.resources.BaseUnitSpec" {
                 model.$( "getRequestContext", requestContext );
                 model.$( "renderEmailBody", "body" );
                 model.$( "epochSeconds", 1000 );
+                // sessionRotate() would rotate the test runner's own session.
+                model.$( "rotateSessionId" );
+                variables.mockInterceptors = createStub();
+                mockInterceptors.$( "announce" );
+                model.$property( "interceptorService", "variables", mockInterceptors );
 
                 variables.user = makeUser();
                 model.$( "getPendingTwoFactorUser", user );
@@ -346,6 +351,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     mockUserSvc.$( "isValidCredentials", true );
                     mockUserSvc.$( "retrieveUserByUsername", user );
                     mockAuth.$( "authenticate" );
+                    mockAuth.$( "login" );
                     mockAuth.$( "getUser", user );
                     model.$( "getAuth", mockAuth );
                     model.$( "getUserService", mockUserSvc );
@@ -357,16 +363,19 @@ component extends="tests.resources.BaseUnitSpec" {
                         model.authenticate( "user@domain.com", "userPassword" );
                     } ).toThrow( "deviceVerificationRequired" );
 
-                    expect( mockAuth.$count( "authenticate" ) ).toBe( 0, "cbAuth must not log the session in" );
+                    expect( mockAuth.$count( "login" ) ).toBe( 0, "nobody is logged in before the code" );
+                    expect( mockUserSvc.$count( "isValidCredentials" ) ).toBe( 1, "the password is checked once" );
+                    expect( model.$once( "rotateSessionId" ) ).toBeTrue( "a pending login gets a new session id" );
                 } );
 
-                it( "logs a user without a second step in as before while the feature is off", function() {
+                it( "logs a user without a second step in while the feature is off", function() {
                     testSettings.deviceVerification.enabled = false;
 
                     model.authenticate( "user@domain.com", "userPassword" );
 
-                    expect( mockAuth.$once( "authenticate" ) ).toBeTrue();
-                    expect( mockUserSvc.$count( "isValidCredentials" ) ).toBe( 0, "no pre-check with both features off" );
+                    expect( mockAuth.$once( "login" ) ).toBeTrue();
+                    expect( mockAuth.$count( "authenticate" ) ).toBe( 0 );
+                    expect( mockUserSvc.$count( "isValidCredentials" ) ).toBe( 1 );
                 } );
 
                 it( "asks a two-factor user for their two-factor code, never a device code", function() {

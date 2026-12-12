@@ -19,7 +19,7 @@ moduleSettings = {
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `authenticationService` | `authenticationService@cbauth` | WireBox name of the cbAuth-compatible authentication service. |
+| `authenticationService` | `authenticationService@cbauth` | WireBox name of the cbAuth-compatible authentication service. The module calls its `login()`, `logout()`, `isLoggedIn()`, `getUser()`, `getUserId()` and `getUserService()`. It never calls its `authenticate()`: the module checks the password itself (see [cbAuth events](#cbauth-events)). |
 | `rememberMeService` | Empty | WireBox name of the optional remember-me service. |
 | `mailService` | `mailService@cbmailservices` | WireBox name of the outbound mail service. |
 | `auditService` | Empty (required) | WireBox name of your `ILoginAuditService` implementation. The module throws `login.MissingAuditService` while this is empty. |
@@ -207,6 +207,7 @@ with user-controlled content.
 | `security.blockSeconds` | `3600` | Length of an IP block. |
 | `security.trustUpstream` | `false` | Reads the client IP from a proxy header instead of the connecting address. |
 | `security.upstreamIpHeader` | Empty | Header read when `trustUpstream` is true. Empty means `X-Forwarded-For`. |
+| `security.rotateSessionId` | `true` | Gives the session a new id at every login and whenever a login waits on a second step. See [Session ids at login](#session-ids-at-login). |
 
 These count as failures: wrong passwords, failed form validation, failed
 human checks, denied accounts, and every password reset request.
@@ -229,6 +230,37 @@ entries before it may be made up.
   visitor, such as `"upstreamIpHeader": "CF-Connecting-IP"` for Cloudflare.
   Make sure visitors cannot reach the load balancer without going through the
   CDN, or they can send that header themselves.
+
+### Session ids at login
+
+Every login gives the session a new id, through the engine's
+`sessionRotate()`. So does a correct password that still owes a second step
+(a two-factor code, a required set-up or a device code): a login waiting on
+that step is already worth stealing. Someone who planted or learned the
+session id before sign-in (session fixation) is left with an empty session.
+The session's data is copied to the new id, so nothing else changes for the
+visitor.
+
+- **Session events.** Lucee and BoxLang run your `onSessionEnd` for the old
+  session during the rotation, and BoxLang also runs `onSessionStart` for the
+  new one. Adobe runs neither. ColdBox forwards both to its `sessionStart` and
+  `sessionEnd` interception points. A sign-in with a second step rotates twice.
+- **Adobe with J2EE sessions.** Adobe does not rotate a `jsessionid`. The
+  module notices that the id did not change and logs one error. Use ColdFusion
+  sessions (CFID/CFTOKEN) instead.
+- **A failed rotation never blocks a login.** It is logged at error, and the
+  login goes on.
+- **Cache-backed cbAuth storage.** With `CacheStorage@cbstorages`, the stored
+  values are keyed by the session id, so they are left under the old id
+  instead of copied. The module clears its own pending login before rotating,
+  and cbAuth writes the user id after it.
+- **Your own login code.** If an interceptor of yours already calls
+  `sessionRotate()` on `postLogin`, you can remove it. Code that calls cbAuth's
+  `login()` directly does not get a new id; call
+  `LoginService@cblogin`'s `rotateSessionId()` before it.
+- **Turning it off.** Set `security.rotateSessionId = false` only if your
+  application writes its own session cookies (`this.setClientCookies = false`)
+  and rotates the id itself.
 
 ### Add a human verifier
 
@@ -437,11 +469,10 @@ own test suite. It checks the lockout and the send limit against your provider.
   can reset the password and read the emailed code.
 - **Other ways in are yours to guard.** Code in your application that calls
   cbAuth's `login()` directly does not pass through the code page.
-- **cbAuth events.** For a user with 2FA, cbAuth's `preAuthentication` and
-  `postAuthentication` events do not fire. `preLogin` and `postLogin` fire after
-  the code is accepted. Your user service's `isValidCredentials()` runs twice
-  on each login while a provider is set or device verification is on. The same
-  holds for a device code.
+- **cbAuth events.** `preAuthentication` and `postAuthentication` fire when
+  the password is posted, like for any other user. `preLogin` and `postLogin`
+  fire only after the code is accepted. The same holds for a device code. See
+  [cbAuth events](#cbauth-events).
 - **Server-side sessions.** The pending login is kept in the same session
   storage cbAuth uses. Do not point cbAuth at cookie storage.
 - **A passkey sign-in never asks for a code.** The module requires the passkey
@@ -1581,6 +1612,24 @@ The module announces seven events. Listen for any of them in your own intercepto
 | `onLoginLayoutHead` | Inside `<head>` of the login layout, after every module stylesheet | `{}` | Add meta tags, analytics or inline style overrides. |
 
 The event data never contains a reset key or reset link.
+
+### cbAuth events
+
+The module checks the password itself, once, through your user service's
+`isValidCredentials()`. It never calls cbAuth's `authenticate()`, so it
+announces cbAuth's own events with cbAuth's names and data:
+
+| Name | When it fires | Data |
+| --- | --- | --- |
+| `preAuthentication` | Every password submit that passes validation and the human check | `{ username, password }` |
+| `onInvalidCredentials` | A wrong password | `{ username, password }` |
+| `postAuthentication` | A right password, also when a second step follows and also for a user `canAuthenticate()` then refuses | `{ user, username, password, sessionStorage, requestStorage }` |
+
+`postAuthentication` means "the password was right", not "logged in". cbAuth's
+`login()` announces `preLogin` and `postLogin` when someone is actually logged
+in, by any way in: a password, remember-me, a two-factor or device code, a
+passkey or single sign-on. A user refused by `canAuthenticate()` is never logged
+in, so they get no `preLogin`, `postLogin` or logout events.
 
 ## Use the login layout from another module
 

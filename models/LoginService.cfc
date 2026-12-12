@@ -4,6 +4,7 @@ component
 {
 
     property name="wirebox" inject="wirebox";
+    property name="interceptorService" inject="coldbox:interceptorService";
     property name="deviceVerification" inject="DeviceVerification@cblogin";
     property name="settings" inject="coldbox:modulesettings:cblogin";
     property name="renderer" inject="provider:coldbox:renderer";
@@ -39,8 +40,9 @@ component
     variables.DEVICE_CODE_ATTEMPTS = 5;
 
     // The only pending-login keys updatePendingTwoFactor() may change. An allowlist,
-    // so no caller can move a login to another user, stage or expiry by accident.
-    variables.PENDING_TWO_FACTOR_EDITABLE = "methodId,sendFailed,target,rememberMe";
+    // so no caller can move a login to another user, stage, target or expiry by
+    // accident. `target` and `rememberMe` are set once, by storePendingLogin().
+    variables.PENDING_TWO_FACTOR_EDITABLE = "methodId,sendFailed";
 
     // Session key of the step the built-in set-up page shows (see startTwoFactorEnrolmentStep()),
     // and the provider methods that page needs (cblogin.interfaces.ITwoFactorEnrolmentSteps).
@@ -59,43 +61,76 @@ component
     /**
      * authenticate
      *
-     * Authenticates credentials through cbAuth, then checks the host User's
-     * `canAuthenticate()` result. A denied user is logged out immediately.
-     * Invalid credentials throw `invalidCredentials`; a denied user throws
-     * `notAuthenticatable`.
+     * The password step of every form login. It checks the password ONCE,
+     * through the user service's `isValidCredentials()`, and never calls the
+     * authentication service's own `authenticate()`. It announces cbAuth's
+     * events itself, with the same names and data cbAuth's
+     * `AuthenticationService.authenticate()` uses, so host listeners see what
+     * they saw before:
      *
-     * When a two-factor provider is configured and this user has a second
-     * step, nobody is logged in: a pending login is stored and
-     * `twoFactorRequired` is thrown. A provider that fails throws
-     * `twoFactorUnavailable`. When device verification is on and this user
-     * has no second step but signs in from an unknown browser, a code is
-     * emailed, a pending login is stored and `deviceVerificationRequired` is
-     * thrown (`deviceCodeLimited` when the user was sent too many codes).
-     * Every other case runs the code below unchanged.
+     * 1. `preAuthentication` `{ username, password }` on every call.
+     * 2. A wrong password announces `onInvalidCredentials` (same data) and
+     *    throws `InvalidCredentials`.
+     * 3. A right password announces `postAuthentication`
+     *    `{ user, username, password, sessionStorage, requestStorage }`. It
+     *    means "the password was right", not "logged in": `postLogin` does.
+     *
+     * Then, when a two-factor provider is configured or device verification
+     * is on, `challengeIfSecondStepRequired()` may store a pending login and
+     * throw `twoFactorRequired` or `deviceVerificationRequired` (or
+     * `deviceCodeLimited`, `twoFactorUnavailable`). Nobody is logged in then.
+     *
+     * Otherwise the login ends in `completeLogin()`, like every other way in.
+     * A user denied by `canAuthenticate()` throws `notAuthenticatable` before
+     * anyone is logged in.
      *
      * @username The submitted username, usually an email address.
      * @password The supplied password.
+     * @context  `rememberMe` true saves a token when the login ends, now or
+     *           after the second step. `target` is kept on a pending login.
      */
-    void function authenticate( required string username, required string password ) {
+    void function authenticate( required string username, required string password, struct context = {} ) {
 
-        // Must run BEFORE cbAuth's authenticate(), which logs the session in.
+        var userService = getUserService();
+
+        // The data shapes below are copied from cbAuth's AuthenticationService.authenticate().
+        // Hosts listen to them, so changing a key is a breaking change.
+        interceptorService.announce( "preAuthentication", {
+            "username" : arguments.username,
+            "password" : arguments.password
+        } );
+
+        // The only password check. Hashing is slow on purpose, so it runs once.
+        if ( !userService.isValidCredentials( arguments.username, arguments.password ) ) {
+            interceptorService.announce( "onInvalidCredentials", {
+                "username" : arguments.username,
+                "password" : arguments.password
+            } );
+            // The type cbAuth throws; Main catches it.
+            throw( type = "InvalidCredentials", message = "Incorrect Credentials Entered" );
+        }
+
+        var user = userService.retrieveUserByUsername( arguments.username );
+
+        interceptorService.announce( "postAuthentication", {
+            "user"           : user,
+            "username"       : arguments.username,
+            "password"       : arguments.password,
+            "sessionStorage" : wirebox.getInstance( "SessionStorage@cbauth" ),
+            "requestStorage" : wirebox.getInstance( "RequestStorage@cbauth" )
+        } );
+
+        var loginContext = {
+            "via"        : "password",
+            "rememberMe" : arguments.context.keyExists( "rememberMe" ) ? arguments.context.rememberMe : false,
+            "target"     : arguments.context.keyExists( "target" ) ? arguments.context.target : ""
+        };
+
         if ( hasTwoFactorProvider() || deviceVerification.isEnabled() ) {
-            challengeIfSecondStepRequired( arguments.username, arguments.password );
+            challengeIfSecondStepRequired( user, loginContext );
         }
 
-        var auth = getAuth();
-        auth.authenticate( arguments.username, arguments.password );
-
-        // Apply the host's account rules after cbAuth accepts the credentials.
-        var user = auth.getUser();
-        if ( !user.canAuthenticate() ) {
-            // End the cbAuth session before reporting the denial.
-            auth.logout();
-            throw(
-                type    = "notAuthenticatable",
-                message = "User is not allowed to authenticate at this time."
-            );
-        }
+        completeLogin( user, loginContext );
     }
 
     /**
@@ -111,11 +146,11 @@ component
     /**
      * completeLogin
      *
-     * The shared exit for a login that was proven some other way than cbAuth's
-     * own `authenticate()`: the two-factor code page, passkey sign-in and
-     * single sign-on. It applies the host's `canAuthenticate()` rule, starts the
-     * cbAuth session, saves a remember-me token when asked, and clears any
-     * pending two-factor or single sign-on login.
+     * The one exit for every login: the password form, remember-me recall, the
+     * two-factor and device code pages, passkey sign-in and single sign-on. It
+     * applies the host's `canAuthenticate()` rule, clears any pending two-factor
+     * or single sign-on login, gives the session a new id (`rotateSessionId()`),
+     * starts the cbAuth session and saves a remember-me token when asked.
      *
      * A user denied by `canAuthenticate()` is not logged in and
      * `notAuthenticatable` is thrown.
@@ -125,19 +160,24 @@ component
      *
      * @user    The user to log in (the host's User object).
      * @context Details of this login. `via` names the way in ("password",
-     *          "passkey", "sso"). `rememberMe` true saves a token.
+     *          "rememberMe", "passkey", "sso"). `rememberMe` true saves a token.
      */
     void function completeLogin( required any user, struct context = {} ) {
 
+        // Clear before rotating: with cache-backed storage the pending login lives
+        // under the OLD session id, and anything left there stays usable by whoever
+        // planted that id. Then rotate before login(), so postLogin sees the new id.
+        clearPendingTwoFactor();
+        clearPendingSso();
+
         if ( !arguments.user.canAuthenticate() ) {
-            clearPendingTwoFactor();
-            clearPendingSso();
             throw(
                 type    = "notAuthenticatable",
                 message = "User is not allowed to authenticate at this time."
             );
         }
 
+        rotateSessionId();
         getAuth().login( arguments.user );
 
         if (
@@ -148,9 +188,6 @@ component
         ) {
             rememberMe();
         }
-
-        clearPendingTwoFactor();
-        clearPendingSso();
 
     }
 
@@ -334,9 +371,9 @@ component
      * updatePendingTwoFactor
      *
      * Changes keys on the pending login and saves it. Does nothing when there
-     * is no pending login. Only `methodId`, `sendFailed`, `target` and
-     * `rememberMe` can change; every other key is ignored, so no caller can
-     * change who the login is for, its stage or when it expires.
+     * is no pending login. Only `methodId` and `sendFailed` can change; every
+     * other key is ignored, so no caller can change who the login is for, its
+     * stage, where it returns to or when it expires.
      *
      * @changes The keys to set, for example `{ methodId: "email" }`.
      */
@@ -394,38 +431,30 @@ component
     /**
      * challengeIfSecondStepRequired
      *
-     * The pre-check `authenticate()` runs when a two-factor provider is
-     * configured or device verification is on. When the password is right and
+     * Runs after `authenticate()` has proven the password, when a two-factor
+     * provider is configured or device verification is on. When
      * `startTwoFactorIfRequired()` stores a pending login, it throws
      * `twoFactorRequired`. Otherwise, when `startDeviceVerificationIfRequired()`
      * stores one, it throws `deviceVerificationRequired`.
      *
-     * In every other case it returns quietly and `authenticate()` carries on
-     * with cbAuth as usual, so wrong passwords, denied users and users without
-     * a second step behave exactly as they do with both features off.
+     * In every other case it returns quietly and `authenticate()` finishes the
+     * login, so denied users and users without a second step behave exactly as
+     * they do with both features off.
      *
-     * @username The submitted username.
-     * @password The supplied password.
+     * @user    The user whose password was just proven.
+     * @context `via`, `target` and `rememberMe`, kept on a pending login.
      */
-    private void function challengeIfSecondStepRequired( required string username, required string password ) {
-
-        var userService = getUserService();
-
-        if ( !userService.isValidCredentials( arguments.username, arguments.password ) ) {
-            return;
-        }
-
-        var user = userService.retrieveUserByUsername( arguments.username );
+    private void function challengeIfSecondStepRequired( required any user, required struct context ) {
 
         // Bare types on purpose: `catch( twoFactorRequired e )` would not match a dotted one.
-        if ( startTwoFactorIfRequired( user, { "via" : "password" } ) ) {
+        if ( startTwoFactorIfRequired( arguments.user, arguments.context ) ) {
             throw(
                 type    = "twoFactorRequired",
                 message = "A second login step is required."
             );
         }
 
-        if ( startDeviceVerificationIfRequired( user, { "via" : "password" } ) ) {
+        if ( startDeviceVerificationIfRequired( arguments.user, arguments.context ) ) {
             throw(
                 type    = "deviceVerificationRequired",
                 message = "A sign-in code was sent to verify this device."
@@ -539,8 +568,11 @@ component
         pending.append( arguments.keys );
 
         // A new first step replaces any older pending login, and its set-up step or code.
-        getPendingStorage().delete( variables.ENROLMENT_STEP_KEY );
-        getPendingStorage().delete( variables.DEVICE_CODE_KEY );
+        // Clear, then rotate, then write: a pending login is already worth stealing
+        // (the enrol stage owes no code), so it must never sit under a session id
+        // someone could have planted before the password was typed.
+        clearPendingTwoFactor();
+        rotateSessionId();
         getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
 
     }
@@ -2220,6 +2252,65 @@ component
 
 
     /**
+     * rotateSessionId
+     *
+     * Gives the session a new id and keeps its data, so a session id someone
+     * learned or planted before sign-in is worthless after it (session
+     * fixation). `completeLogin()` calls it before every login, and
+     * `storePendingLogin()` before every pending login. Callers clear what the
+     * old id could still use BEFORE calling it: with cache-backed storage the
+     * old id's data is left behind, not moved.
+     *
+     * Every supported engine copies the session scope into the new session.
+     * Lucee and BoxLang run `onSessionEnd` for the old session; BoxLang also
+     * runs `onSessionStart` for the new one. Adobe runs neither.
+     *
+     * It fails open, like the other infrastructure steps (rule 7): a rotation
+     * that throws is logged at error every time and the login goes on, because
+     * refusing would lock everyone out over a server setting. An id that does
+     * not change (Adobe with J2EE sessions) is logged once. Does nothing when
+     * `security.rotateSessionId` is false.
+     */
+    void function rotateSessionId() {
+
+        if ( !settings.security.rotateSessionId ) {
+            return;
+        }
+
+        try {
+            var before = session.sessionid;
+            invokeSessionRotate();
+            if ( session.sessionid == before ) {
+                warnOnce(
+                    "rotateSessionId.unchanged",
+                    "login: sessionRotate() left the session id unchanged, so logins are open to session fixation. Adobe ColdFusion does not rotate J2EE (jsessionid) sessions; use ColdFusion sessions, or set security.rotateSessionId = false if you rotate the id yourself.",
+                    "error"
+                );
+            }
+        } catch ( any e ) {
+            logger.error(
+                "login: could not rotate the session id; the login continues without it. Cause: #e.type# - #e.message#",
+                e
+            );
+        }
+
+    }
+
+
+    /**
+     * invokeSessionRotate
+     *
+     * Calls the engine's `sessionRotate()`. Its own method only so specs can
+     * make it throw: MockBox cannot stub a built-in function, and a stubbed
+     * `void` method ignores `$throws()`. Always returns true.
+     */
+    private boolean function invokeSessionRotate() {
+        sessionRotate();
+        return true;
+    }
+
+
+    /**
      * getPendingStorage
      *
      * Returns the session storage cbAuth itself uses, so the pending login
@@ -2435,7 +2526,8 @@ component
      * attemptRememberMeRecall
      *
      * Recalls a user from a remember-me cookie before host security checks.
-     * A successful recall starts a cbAuth session and records an audit attempt.
+     * A successful recall ends in `completeLogin()` (so the session gets a new
+     * id, like every other login) and records an audit attempt.
      *
      * The recalled user must still pass `canAuthenticate()`, the same gate a
      * form login uses. A denied user is not logged in, the token is removed so
@@ -2481,7 +2573,7 @@ component
                         return;
                     }
 
-                    auth.login( user );
+                    completeLogin( user, { "via" : "rememberMe" } );
                     createAttempt(
                         username = user.getUsername(),
                         success = true,
