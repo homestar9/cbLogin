@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Required two-factor set-up at login (LOGIN-9).** Set
+  `twoFactor.enrolment.event` to your own set-up page and add the new
+  `cblogin.interfaces.ITwoFactorEnrolment` to your two-factor provider. A user
+  your provider says must set up 2FA first is held in the pending login: the
+  code page asks for any proof code your provider lists (for example a code
+  emailed to the account), then sends the user to your page in the login
+  layout. Nobody is logged in until your page posts to the new route
+  `/login/two-factor/finish/` (POST only) and your provider confirms set-up is
+  done. New settings `twoFactor.enrolment.event` (empty = off) and
+  `twoFactor.enrolment.pendingSeconds` (600, a fixed window). New
+  `LoginService.getPendingEnrolment()` for your set-up page, a new
+  `ITwoFactorEnrolmentComplianceTest`, and `MockTwoFactorProvider` support.
+  See "Required set-up at login" in `docs/configuration.md`.
+- `prc.scripts` in the login layout also takes `{ src, type: "module" }`, so a
+  module that borrows the layout can load its own ES module bundle.
+
+### Changed
+
+- Logging out (`/login/logout/`) now also ends a login still waiting on a
+  two-factor code or a single sign-on round trip, even when nobody is logged in.
+- `LoginService.updatePendingTwoFactor()` only changes `methodId`,
+  `sendFailed`, `target` and `rememberMe`. It ignored only `userId` and
+  `expiresAt` before.
+
 ## [4.1.0] - 2026-12-09
 
 ### Added

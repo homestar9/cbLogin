@@ -338,6 +338,37 @@ component extends="tests.resources.BaseIntegrationSpec" appMapping="root" {
                     expect( twoFactor.getContextLog()[ 1 ].via ).toBe( "sso" );
                 } );
 
+                it( "takes a user who must set up two-factor through set-up to the target, via sso", function() {
+                    // User 3 without 2FA, required to set it up, with no proof code asked.
+                    twoFactor.setEnrolledUsernames( [] );
+                    twoFactor.setMustEnrolUsernames( [ "twofactor@domain.com" ] );
+                    twoFactor.setProofMethods( [] );
+
+                    try {
+                        startSignIn( "/admin/" );
+                        returnFromProvider( "twofactor" );
+                        setup();
+
+                        expect( auth.isLoggedIn() ).toBeFalse( "nobody is logged in before set-up" );
+                        var enrolment = service.getPendingEnrolment();
+                        expect( enrolment ).notToBeEmpty();
+                        expect( enrolment.via ).toBe( "sso" );
+
+                        twoFactor.enrol( "twofactor@domain.com" );
+                        var event = post( route = "/login/two-factor/finish/", params = { "enrolmentId" : enrolment.enrolmentId } );
+
+                        expect( auth.isLoggedIn() ).toBeTrue();
+                        expect( auth.getUserId() ).toBe( 3 );
+                        expect( event.getValue( "relocate_URI", "" ) ).toBe( "/admin/" );
+                        expect( twoFactor.getContextLog().filter( function( item ) {
+                            return item.via != "sso";
+                        } ) ).toBeEmpty( "every provider call is told the way in was sso" );
+                    } finally {
+                        service.clearPendingTwoFactor();
+                        twoFactor.reset();
+                    }
+                } );
+
                 it( "does NOT count a broken two-factor provider, and never skips the step", function() {
                     twoFactor.setFailing( true );
                     startSignIn();

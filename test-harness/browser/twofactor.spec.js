@@ -94,3 +94,67 @@ test( "the code page has no pending login to show a visitor who skipped the pass
 	await expect( page.locator( '[data-testid="login-form"]' ) ).toBeVisible();
 	await expect( page.locator( '[data-testid="two-factor-form"]' ) ).toHaveCount( 0 );
 } );
+
+// Required set-up at login: enrol@domain.com has no 2FA yet and must set it up before the
+// login ends. The harness endpoint /main/browserEnrolUser (loopback only) resets the mock
+// so the user starts without 2FA on every run; ?clear=1 puts the mock back afterwards.
+// The proof step is an emailed code, which the mock accepts as "123456".
+test.describe( "required two-factor set-up at login", () => {
+	const ENROL_USER = { username: "enrol@domain.com", password: "enrolPassword" };
+
+	test.beforeEach( async ( { request } ) => {
+		await request.get( "/main/browserEnrolUser" );
+	} );
+
+	test.afterAll( async ( { request } ) => {
+		await request.get( "/main/browserEnrolUser?clear=1" );
+	} );
+
+	/**
+	 * Takes the must-enrol user through the password and the proof code to the set-up page.
+	 *
+	 * @param {import("@playwright/test").Page} page The page under test.
+	 */
+	async function reachSetUpPage( page ) {
+		await page.goto( "/login/" );
+		await page.locator( "#username" ).fill( ENROL_USER.username );
+		await page.locator( "#password" ).fill( ENROL_USER.password );
+		await page.locator( "#login-form button[type=submit]" ).click();
+		await page.waitForURL( "**/login/two-factor/" );
+
+		await expect( page.locator( '[data-testid="two-factor-prompt"]' ) ).toContainText( "Before you set up" );
+		await page.locator( "#twoFactorCode" ).fill( VALID_CODE );
+		await page.keyboard.press( "Enter" );
+
+		await expect( page.locator( '[data-testid="enrol-page"]' ) ).toBeVisible();
+		await expect( page.locator( '[data-testid="enrol-user"]' ) ).toHaveText( ENROL_USER.username );
+	}
+
+	test( "password, proof code, set-up page, Set up, Continue: the user is logged in", async ( { page } ) => {
+		await reachSetUpPage( page );
+
+		// Still a guest on the set-up page.
+		const guest = await page.context().newPage();
+		await guest.goto( "/login/" );
+		await expect( guest.locator( '[data-testid="login-form"]' ) ).toBeVisible();
+		await guest.close();
+
+		await page.locator( '[data-testid="enrol-setup"]' ).click();
+		await expect( page.locator( '[data-testid="enrol-done"]' ) ).toBeVisible();
+
+		await page.locator( '[data-testid="enrol-continue"]' ).click();
+		await expect( page.locator( '[data-testid="user-already"]' ) ).toContainText( ENROL_USER.username );
+	} );
+
+	test( "Cancel ends the pending login", async ( { page } ) => {
+		await reachSetUpPage( page );
+
+		await page.locator( '[data-testid="enrol-cancel"]' ).click();
+		await expect( page.locator( '[data-testid="login-form"]' ) ).toBeVisible();
+
+		// Nothing is left to set up or to finish.
+		await page.goto( "/enrol/" );
+		await expect( page.locator( '[data-testid="login-form"]' ) ).toBeVisible();
+		await expect( page.locator( '[data-testid="enrol-page"]' ) ).toHaveCount( 0 );
+	} );
+} );

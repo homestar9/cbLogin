@@ -16,7 +16,8 @@ The module gives you:
 - Safe return-to-page redirects after login
 - Optional remember-me and human verification
 - An optional two-factor step (authenticator app, text message, or email codes
-  from a provider you supply)
+  from a provider you supply), with optional required set-up before the first
+  login ends
 - Optional passkey sign-in (fingerprint, face or device PIN), checked by a
   provider you supply
 - Optional single sign-on ("Sign in with Google"), through a provider you
@@ -599,6 +600,7 @@ Check the following:
 | `/login/update/` | Choose a new password | POST |
 | `/login/two-factor/` | Enter a two-factor code (only when a provider is configured) | POST |
 | `/login/two-factor/send/` | Send a new code or switch method | POST only |
+| `/login/two-factor/finish/` | Finish a login after required two-factor set-up (only when `twoFactor.enrolment.event` is set) | POST only |
 | `/login/passkey/options/` | Get a passkey challenge (only when a provider is configured) | POST only |
 | `/login/passkey/` | Sign in with a passkey | POST only |
 | `/login/sso/start/` | Leave for an identity provider (only when a provider is configured) | POST only |
@@ -750,6 +752,11 @@ The provider implements `cblogin.interfaces.ITwoFactorProvider`, which has three
 methods: list a user's methods, send a code, and check a code. Users with no
 methods log in with a password as before. A remembered user is not asked for a
 code again until their remember-me cookie expires.
+
+To make some users set up 2FA before their first login ends, name your own
+set-up page in `twoFactor.enrolment.event` and add
+`cblogin.interfaces.ITwoFactorEnrolment` to your provider. See
+[Required set-up at login](docs/configuration.md#required-set-up-at-login).
 
 Your provider must lock a user out after repeated wrong codes and limit how many
 codes it sends. See

@@ -19,6 +19,16 @@ component
     // Session key of the pending two-factor login (see getPendingTwoFactor()).
     variables.PENDING_TWO_FACTOR_KEY = "login__pendingTwoFactor";
 
+    // The stages of a pending two-factor login. "code": the user owes a code on the
+    // code page. "enrol": the host must set up a method before the login ends
+    // (see beginTwoFactorEnrolment()). A pending login without a stage is "code".
+    variables.STAGE_CODE  = "code";
+    variables.STAGE_ENROL = "enrol";
+
+    // The only pending-login keys updatePendingTwoFactor() may change. An allowlist,
+    // so no caller can move a login to another user, stage or expiry by accident.
+    variables.PENDING_TWO_FACTOR_EDITABLE = "methodId,sendFailed,target,rememberMe";
+
     // Session key of the open passkey challenges, and how many may be open at once
     // (see rememberPasskeyChallenge()).
     variables.PASSKEY_CHALLENGES_KEY  = "login__passkeyChallenges";
@@ -266,8 +276,11 @@ component
      * an accepted code. Returns an empty struct when there is none, or when it
      * has expired (an expired one is removed).
      *
-     * Keys: `userId`, `via`, `expiresAt` (seconds since 1970), `methodId`,
-     * `rememberMe`, `target`, `sendFailed`. It never holds a password or a code.
+     * Keys: `userId`, `via`, `expiresAt` (seconds since 1970), `stage`
+     * ("code" or "enrol"), `methodId`, `rememberMe`, `target`, `sendFailed`.
+     * In the enrol stage also `enrolmentId` and `verifiedMethodId`. It never
+     * holds a password or a code. A pending login stored before stages
+     * existed has no `stage`; read it with getTwoFactorStage().
      */
     struct function getPendingTwoFactor() {
 
@@ -297,8 +310,9 @@ component
      * updatePendingTwoFactor
      *
      * Changes keys on the pending login and saves it. Does nothing when there
-     * is no pending login. It cannot change who the login is for or when it
-     * expires.
+     * is no pending login. Only `methodId`, `sendFailed`, `target` and
+     * `rememberMe` can change; every other key is ignored, so no caller can
+     * change who the login is for, its stage or when it expires.
      *
      * @changes The keys to set, for example `{ methodId: "email" }`.
      */
@@ -311,7 +325,7 @@ component
         }
 
         for ( var key in arguments.changes ) {
-            if ( !listFindNoCase( "userId,expiresAt", key ) ) {
+            if ( listFindNoCase( variables.PENDING_TWO_FACTOR_EDITABLE, key ) ) {
                 pending[ key ] = arguments.changes[ key ];
             }
         }
@@ -394,6 +408,10 @@ component
      * first code if that method is delivered, and returns true. The caller
      * then relocates to the code page; nobody is logged in.
      *
+     * A user with no methods whom the provider says must set up 2FA first
+     * (`requiresEnrolment()`, only when `twoFactor.enrolment.event` is set)
+     * gets a pending login in the enrol stage instead, and also returns true.
+     *
      * Returns false in every other case, and the caller logs the user in as
      * usual. A denied user returns false so the caller's own
      * `canAuthenticate()` check refuses them; they never reach the code page
@@ -416,7 +434,11 @@ component
 
         var methods = getTwoFactorMethods( arguments.user, { "via" : via } );
 
-        if ( !methods.len() ) {
+        // With no methods, only a user who must set up 2FA first is held. Asked
+        // only then: a user with methods is asked again after the code is right.
+        var enrolOnly = !methods.len() && requiresTwoFactorEnrolment( arguments.user, { "via" : via } );
+
+        if ( !methods.len() && !enrolOnly ) {
             return false;
         }
 
@@ -425,7 +447,8 @@ component
             "userId"     : arguments.user.getId(),
             "via"        : via,
             "expiresAt"  : epochSeconds() + settings.twoFactor.pendingSeconds,
-            "methodId"   : methods[ 1 ].id,
+            "stage"      : variables.STAGE_CODE,
+            "methodId"   : methods.len() ? methods[ 1 ].id : "",
             "rememberMe" : (
                 settings.rememberMe.enabled &&
                 arguments.context.keyExists( "rememberMe" ) &&
@@ -436,7 +459,11 @@ component
             "sendFailed" : false
         };
 
-        if ( methods[ 1 ].delivered ) {
+        if ( enrolOnly ) {
+            // No code is owed: the provider decided the first step is proof enough
+            // (see ITwoFactorEnrolment). Go straight to set-up.
+            pending.append( enrolmentStage( "" ) );
+        } else if ( methods[ 1 ].delivered ) {
             pending.sendFailed = !sendTwoFactorCode( arguments.user, methods[ 1 ].id );
         }
 
@@ -445,6 +472,279 @@ component
 
         return true;
 
+    }
+
+
+    /**
+     * getTwoFactorStage
+     *
+     * Returns the stage of a pending login: "code" or "enrol". A pending login
+     * stored before stages existed has none and is read as "code".
+     *
+     * @pending The struct getPendingTwoFactor() returned.
+     */
+    string function getTwoFactorStage( required struct pending ) {
+        return (
+            arguments.pending.keyExists( "stage" ) &&
+            isSimpleValue( arguments.pending.stage ) &&
+            arguments.pending.stage == variables.STAGE_ENROL
+        ) ? variables.STAGE_ENROL : variables.STAGE_CODE;
+    }
+
+
+    /**
+     * hasTwoFactorEnrolment
+     *
+     * Returns true when required set-up at login is switched on: a two-factor
+     * provider is set and `twoFactor.enrolment.event` names the host's set-up
+     * page. The setting is the switch, so a provider that lacks
+     * `requiresEnrolment()` is an error, never silently skipped.
+     */
+    boolean function hasTwoFactorEnrolment() {
+        return hasTwoFactorProvider() && len( trim( settings.twoFactor.enrolment.event ) ) > 0;
+    }
+
+
+    /**
+     * requiresTwoFactorEnrolment
+     *
+     * Asks the provider whether this user must set up a method before the
+     * login can end. Returns false when required set-up is switched off.
+     *
+     * FAILS CLOSED. A provider that is missing `requiresEnrolment()`, throws,
+     * or returns anything but a boolean throws `twoFactorUnavailable`, and
+     * the login is refused. Answering false would log the user in on the
+     * first step alone.
+     *
+     * @user    The user who passed the first step.
+     * @context How the user got this far, for example `{ via: "password" }`.
+     */
+    boolean function requiresTwoFactorEnrolment( required any user, required struct context ) {
+
+        if ( !hasTwoFactorEnrolment() ) {
+            return false;
+        }
+
+        var required = "";
+
+        try {
+            required = getTwoFactorProvider().requiresEnrolment( arguments.user, arguments.context );
+        } catch ( any e ) {
+            logger.error(
+                "login: the two-factor provider '#settings.twoFactor.provider#' failed in requiresEnrolment(); the login was refused. Cause: #e.type# - #e.message#",
+                e
+            );
+            throw(
+                type    = "twoFactorUnavailable",
+                message = "The two-factor provider failed."
+            );
+        }
+
+        // Only true or false. CFML also calls "yes", "no" and numbers boolean; from
+        // a provider those are a bug, and guessing could switch set-up off.
+        // A real boolean is accepted by type too: on Adobe a comparison or `!x`
+        // gives a java.lang.Boolean whose string form is "YES" or "NO".
+        // compareNoCase(), not listFindNoCase(): BoxLang's list search matches
+        // "yes" against "true" as booleans.
+        if (
+            isNull( required ) ||
+            !isBoolean( required ) ||
+            !(
+                compareNoCase( toString( required ), "true" ) == 0 ||
+                compareNoCase( toString( required ), "false" ) == 0 ||
+                isInstanceOf( required, "java.lang.Boolean" )
+            )
+        ) {
+            logger.error( "login: the two-factor provider '#settings.twoFactor.provider#' did not return true or false from requiresEnrolment(); the login was refused." );
+            throw(
+                type    = "twoFactorUnavailable",
+                message = "The two-factor provider returned an invalid result."
+            );
+        }
+
+        return required ? true : false;
+
+    }
+
+
+    /**
+     * beginTwoFactorEnrolment
+     *
+     * Moves the pending login to the enrol stage, after the user passed the
+     * code page and the provider still requires set-up. Internal: only
+     * handlers/TwoFactor.cfc calls it.
+     *
+     * The stage gets a fresh `enrolmentId` and a FIXED expiry of
+     * `twoFactor.enrolment.pendingSeconds` from now. Nothing extends it, so
+     * a set-up page left open on a shared computer closes by itself.
+     *
+     * @verifiedMethodId The id of the method whose code was just accepted.
+     */
+    void function beginTwoFactorEnrolment( required string verifiedMethodId ) {
+
+        var pending = getPendingTwoFactor();
+
+        if ( pending.isEmpty() ) {
+            return;
+        }
+
+        pending.append( enrolmentStage( arguments.verifiedMethodId ) );
+
+        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
+
+    }
+
+
+    /**
+     * getPendingEnrolment
+     *
+     * The host's ONLY way to learn who is setting up two-factor login during
+     * a pending login. Host set-up pages must use this, never cbAuth's user:
+     * nobody is logged in yet.
+     *
+     * Returns `{ user, via, verifiedMethodId, enrolmentId, expiresAt }`, or
+     * `{}` when there is nothing to set up. `verifiedMethodId` is empty when
+     * no code was asked for (the provider allowed set-up after the first step).
+     *
+     * Returns `{}` and clears the pending login when someone is logged in (a
+     * stale pending login must not act inside another session), when the
+     * user no longer exists, or when `canAuthenticate()` refuses them. Returns
+     * `{}` and keeps it when it is not in the enrol stage, or when
+     * `enrolmentId` is given and does not match. Host forms post the id back,
+     * so a password typed in a second tab cannot swap the account between
+     * two set-up steps.
+     *
+     * @enrolmentId The id the host's page was drawn with. Empty skips the check:
+     *              use that only to draw the first page.
+     */
+    struct function getPendingEnrolment( string enrolmentId = "" ) {
+
+        if ( isLoggedIn() ) {
+            clearPendingTwoFactor();
+            return {};
+        }
+
+        var pending = getPendingTwoFactor();
+
+        if ( pending.isEmpty() || getTwoFactorStage( pending ) != variables.STAGE_ENROL ) {
+            return {};
+        }
+
+        // Case-sensitive: the id is base64url.
+        if (
+            len( arguments.enrolmentId ) &&
+            ( !pending.keyExists( "enrolmentId" ) || compare( arguments.enrolmentId, pending.enrolmentId ) != 0 )
+        ) {
+            return {};
+        }
+
+        var user = getPendingTwoFactorUser( pending );
+
+        if ( !user.isLoaded() || !user.canAuthenticate() ) {
+            clearPendingTwoFactor();
+            return {};
+        }
+
+        return {
+            "user"             : user,
+            "via"              : pending.via,
+            "verifiedMethodId" : pending.keyExists( "verifiedMethodId" ) ? pending.verifiedMethodId : "",
+            "enrolmentId"      : pending.enrolmentId,
+            "expiresAt"        : pending.expiresAt
+        };
+
+    }
+
+
+    /**
+     * finishTwoFactorEnrolment
+     *
+     * Ends a pending login once the host has set up a method. Internal: only
+     * `TwoFactor.finish` calls it, because the handler announces the login and
+     * relocates.
+     *
+     * The login ends only when the provider answers exactly false to
+     * `requiresEnrolment()`. Otherwise `twoFactorEnrolmentIncomplete` is
+     * thrown and the pending login stays. A provider failure throws
+     * `twoFactorUnavailable`; a denied user throws `notAuthenticatable`.
+     *
+     * Returns `{ user, target }`: who was logged in, and the return target
+     * kept since the first step ("" for the default).
+     *
+     * @enrolmentId The id posted by the host's set-up page.
+     */
+    struct function finishTwoFactorEnrolment( required string enrolmentId ) {
+
+        var pending = getPendingTwoFactor();
+
+        // Case-sensitive: the id is base64url. An empty id never matches.
+        if (
+            pending.isEmpty() ||
+            getTwoFactorStage( pending ) != variables.STAGE_ENROL ||
+            !len( arguments.enrolmentId ) ||
+            !pending.keyExists( "enrolmentId" ) ||
+            compare( arguments.enrolmentId, pending.enrolmentId ) != 0
+        ) {
+            throw(
+                type    = "twoFactorEnrolmentIncomplete",
+                message = "There is no two-factor set-up to finish."
+            );
+        }
+
+        var user = getPendingTwoFactorUser( pending );
+
+        if ( !user.isLoaded() ) {
+            clearPendingTwoFactor();
+            throw(
+                type    = "twoFactorEnrolmentIncomplete",
+                message = "The account no longer exists."
+            );
+        }
+
+        // Before asking the provider, so a suspended user is told the same way as on the code page.
+        if ( !user.canAuthenticate() ) {
+            clearPendingTwoFactor();
+            throw(
+                type    = "notAuthenticatable",
+                message = "User is not allowed to authenticate at this time."
+            );
+        }
+
+        if ( requiresTwoFactorEnrolment( user, { "via" : pending.via } ) ) {
+            throw(
+                type    = "twoFactorEnrolmentIncomplete",
+                message = "Two-factor set-up is not finished."
+            );
+        }
+
+        completeLogin( user, {
+            "via"        : pending.via,
+            "rememberMe" : pending.rememberMe
+        } );
+
+        return {
+            "user"   : user,
+            "target" : pending.target
+        };
+
+    }
+
+
+    /**
+     * enrolmentStage
+     *
+     * Returns the pending-login keys of the enrol stage: a fresh id and a
+     * fixed expiry.
+     *
+     * @verifiedMethodId The method whose code was accepted, or "" when none was asked for.
+     */
+    private struct function enrolmentStage( required string verifiedMethodId ) {
+        return {
+            "stage"            : variables.STAGE_ENROL,
+            "enrolmentId"      : randomBase64Url(),
+            "verifiedMethodId" : arguments.verifiedMethodId,
+            "expiresAt"        : epochSeconds() + settings.twoFactor.enrolment.pendingSeconds
+        };
     }
 
 

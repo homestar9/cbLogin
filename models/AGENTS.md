@@ -74,11 +74,23 @@ The module owns the step between "password accepted" and "logged in". The host's
 
 - `challengeIfTwoFactorRequired()` runs BEFORE cbAuth's `authenticate()`, and only when a provider is set. Never call cbAuth's `authenticate()` for a user who still owes a code: it ends in `login()`, so a parallel request would be authenticated and `postLogin` would fire.
 - A broken provider FAILS CLOSED (`twoFactorUnavailable`). Treating an error as "no methods" silently turns 2FA off. One malformed method also refuses the login.
-- The pending login lives in `SessionStorage@cbauth` under `PENDING_TWO_FACTOR_KEY`: `{ userId, via, expiresAt, methodId, rememberMe, target, sendFailed }`. Simple values only, with the expiry in epoch seconds, so any storage backend keeps it.
+- The pending login lives in `SessionStorage@cbauth` under `PENDING_TWO_FACTOR_KEY`: `{ userId, via, expiresAt, stage, methodId, rememberMe, target, sendFailed }`, plus `enrolmentId` and `verifiedMethodId` in the enrol stage. Simple values only, with the expiry in epoch seconds, so any storage backend keeps it.
+- `updatePendingTwoFactor()` changes only the keys in `PENDING_TWO_FACTOR_EDITABLE`. Keep it an allowlist: a denylist would let a new key such as `stage` be set by a handler.
 - Keep no attempt or send counters. A session counter resets when the password is posted again. Per-user lockout and send caps are provider duties, checked by `ITwoFactorProviderComplianceTest`.
 - Reload the pending user with `getUserService().retrieveUserById()`. `getUserById()` declares a numeric id and throws on BoxLang for string ids.
 
-`startTwoFactorIfRequired( user, context )` stores the pending login and returns true, or returns false (no provider, a denied user, no methods). `challengeIfTwoFactorRequired()` and `Sso.callback` both call it; only the password path throws `twoFactorRequired`.
+`startTwoFactorIfRequired( user, context )` stores the pending login and returns true, or returns false (no provider, a denied user, no methods and no required set-up). `challengeIfTwoFactorRequired()` and `Sso.callback` both call it; only the password path throws `twoFactorRequired`.
+
+### Required set-up at login (stages)
+
+A pending login is in stage `code` (`STAGE_CODE`, also when `stage` is missing, so logins stored before 4.2 still work) or `enrol` (`STAGE_ENROL`). Read it with `getTwoFactorStage()`.
+
+- `twoFactor.enrolment.event` is the switch. When it is set, `requiresTwoFactorEnrolment()` calls the provider's `requiresEnrolment()` unconditionally and FAILS CLOSED on a missing method, a throw, or anything but true/false. Never detect the method by duck typing: a misnamed method would silently turn the requirement off.
+- Ask `requiresEnrolment()` at each decision (no methods at the first step, after a right code, at finish). Never store the answer.
+- Stage `code` with no methods goes back to the login form, never on to `enrol`. A provider that drops its proof method when send-capped or locked out must not let the proof be skipped.
+- `beginTwoFactorEnrolment()` sets a fresh `enrolmentId` (`randomBase64Url()`) and a FIXED expiry from `enrolment.pendingSeconds`. Nothing extends it.
+- `getPendingEnrolment()` is the host's only accessor. It clears the pending login when someone is logged in, the user is gone, or `canAuthenticate()` refuses. It compares `enrolmentId` with `compare()`.
+- `finishTwoFactorEnrolment()` requires the enrol stage and a matching non-empty `enrolmentId`, checks `canAuthenticate()`, then requires `requiresEnrolment()` to be false before `completeLogin()`. It does not announce or relocate.
 
 `completeLogin( user, context )` is the single login ending for every new way in (passkeys, SSO). Each new way in gets its own handler, routes, `settings.<feature>.provider`, mock and compliance spec, and finishes here with its own `via` value. `ITwoFactorProvider.getMethods()` receives `via`, so a host can skip the second step for a way in that already had one. Passkeys (`via: "passkey"`) skip it in the module instead, because user verification is required. `completeLogin()` does not announce or relocate; the handler does. The password path for users without 2FA deliberately does not go through it.
 

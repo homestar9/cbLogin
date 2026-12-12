@@ -19,6 +19,8 @@ component {
         // two-factor code page (the second login step)
         newRoute( "/two-factor/send/:anything" ).to( "errors.onMissingPage" );
         newRoute( "/two-factor/send/" ).to( "twoFactor.send" );
+        newRoute( "/two-factor/finish/:anything" ).to( "errors.onMissingPage" );
+        newRoute( "/two-factor/finish/" ).to( "twoFactor.finish" );
         newRoute( "/two-factor/:anything" ).to( "errors.onMissingPage" );
         newRoute( "/two-factor/" ).to( "twoFactor.index" );
 

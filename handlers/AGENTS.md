@@ -20,7 +20,7 @@ The human check runs in `BaseHandler.verifyHumanOrFail()`, after `validateOrFail
 | Name | Announced | Data |
 | --- | --- | --- |
 | `onLoginSecurityCheck` | Every login, reset, update, passkey and SSO preHandler | `{}` |
-| `onLoginAttempt` | After every login submit, every wrong 2FA code, every passkey sign-in (username `""` when refused) and every SSO sign-in (username `sso:<providerId>` when refused) | `{ username, success, message }` |
+| `onLoginAttempt` | After every login submit, every wrong 2FA code, every finished 2FA set-up, every passkey sign-in (username `""` when refused) and every SSO sign-in (username `sso:<providerId>` when refused) | `{ username, success, message }` |
 | `onPasswordResetAttempt` | After every reset request | `{ emailAddress, success: false, message }` |
 | `onPasswordUpdateAttempt` | After a reset-key failure or a successful update | `{ emailAddress, success, message }` |
 | `onLogOut` | On logout | `{ username, success, message }` |
@@ -40,11 +40,14 @@ It runs on every `/login/` request, GET and POST, and stores the result of one `
 
 1. `Main` catches `twoFactorRequired`, saves `rc.target` and the remember-me choice on the pending login, writes one audit row and relocates to `/login/two-factor/`.
 2. `TwoFactor.index` checks the code and finishes through `loginService.completeLogin()`. `TwoFactor.send` (POST-only) switches method or resends.
+3. With required set-up on (`twoFactor.enrolment.event`), a right code for a user the provider says must enrol moves the pending login to stage `enrol` and relocates to the host's page. `loadChallenge()` sends stage `enrol` there too. The host's page posts to `TwoFactor.finish` (POST-only), which ends the login through `finishTwoFactorEnrolment()`.
 
 - A correct password waiting on a code is NOT announced through `onLoginAttempt` (`Main.handleForm`'s `announceAttempt` flag). Announcing it would throttle every honest 2FA user behind a shared IP. It writes one audit row through `createAttempt()` instead, with `success: true` and "Password accepted, two-factor code required".
 - A wrong code IS announced as a failed `onLoginAttempt`. A provider error or a failed `sendCode()` is not, so an outage cannot block honest users.
 - Ask the provider for methods on every code-page request. Accept a posted `methodId` only if it is in that fresh list.
 - A logged-in visitor on the code page has the pending login cleared, so a stale pending login for user A cannot replace user B's session.
+- An accepted code that leads to set-up writes one `createAttempt( success: true )` row and announces nothing. A refused `finish` writes a failed audit row and announces nothing; only a finished set-up (success) or a denied user (failure) is announced.
+- `Logout.index` clears the pending 2FA and SSO state even when nobody is logged in. Host set-up pages use a logout form as "Cancel".
 
 ## Passkeys
 

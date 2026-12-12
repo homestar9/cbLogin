@@ -29,6 +29,13 @@ component extends="tests.resources.BaseIntegrationSpec" appMapping="root" {
                 expect( event.valueExists( "key" ) ).toBeFalse();
             } );
 
+            it( "does not translate extra two-factor finish path segments into rc values", function() {
+                var event = get( route = "/login/two-factor/finish/enrolmentId/abc123/" );
+
+                expect( event.getStatusCode() ).toBe( "404" );
+                expect( event.valueExists( "enrolmentId" ) ).toBeFalse();
+            } );
+
         } );
 
     }
