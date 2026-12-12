@@ -6,19 +6,20 @@ component
     property name="wirebox" inject="wirebox";
     property name="interceptorService" inject="coldbox:interceptorService";
     property name="deviceVerification" inject="DeviceVerification@cblogin";
+    property name="pendingLogins" inject="PendingLogins@cblogin";
     property name="settings" inject="coldbox:modulesettings:cblogin";
     property name="renderer" inject="provider:coldbox:renderer";
     property name="requestService" inject="coldbox:RequestService";
     property name="router" inject="coldbox:router";
     property name="logger" inject="logbox:logger:{this}";
-    property name="accentPalette" inject="AccentPalette@cblogin";
-    property name="moduleConfig" inject="coldbox:moduleConfig:cblogin";
+    property name="loginTheme" inject="LoginTheme@cblogin";
+    property name="securityHeaders" inject="SecurityHeaders@cblogin";
 
-    // Manifest keys of the kit palettes, e.g. resources/kits/nocturne/themes/emerald.css.
-    variables.PALETTE_ENTRY_PATTERN = "^resources/kits/nocturne/themes/([a-z][a-z0-9-]*)\.css$";
+    include "../udf/warnOnce.cfm";
 
-    // Session key of the pending two-factor login (see getPendingTwoFactor()).
-    variables.PENDING_TWO_FACTOR_KEY = "login__pendingTwoFactor";
+    // The pending login, the set-up step, the device code, the SSO round trip and the
+    // passkey challenges live in the session through PendingLogins, which owns their
+    // keys, shapes and expiry checks. This service decides when and in what order.
 
     // The stages of a pending login. "code": the user owes a two-factor code on the
     // code page. "enrol": the host must set up a method before the login ends
@@ -29,33 +30,8 @@ component
     variables.STAGE_ENROL  = "enrol";
     variables.STAGE_DEVICE = "device";
 
-    // Session key of the device verification code, kept apart from the pending login
-    // so getPendingTwoFactor() never returns it: `{ codeHash, attempts }`. Ends with
-    // the pending login (see clearPendingTwoFactor()).
-    variables.DEVICE_CODE_KEY = "login__deviceCode";
-
-    // Wrong tries one device verification code allows before the pending login ends.
-    // A counter in the session is enough here, unlike for two-factor codes: it belongs
-    // to one code, and every new code costs a send that the store caps per user.
-    variables.DEVICE_CODE_ATTEMPTS = 5;
-
-    // The only pending-login keys updatePendingTwoFactor() may change. An allowlist,
-    // so no caller can move a login to another user, stage, target or expiry by
-    // accident. `target` and `rememberMe` are set once, by storePendingLogin().
-    variables.PENDING_TWO_FACTOR_EDITABLE = "methodId,sendFailed";
-
-    // Session key of the step the built-in set-up page shows (see startTwoFactorEnrolmentStep()),
-    // and the provider methods that page needs (cblogin.interfaces.ITwoFactorEnrolmentSteps).
-    variables.ENROLMENT_STEP_KEY     = "login__twoFactorSetupStep";
+    // The provider methods the built-in set-up page needs (cblogin.interfaces.ITwoFactorEnrolmentSteps).
     variables.ENROLMENT_STEP_METHODS = "getEnrolmentMethods,startEnrolment,confirmEnrolment";
-
-    // Session key of the open passkey challenges, and how many may be open at once
-    // (see rememberPasskeyChallenge()).
-    variables.PASSKEY_CHALLENGES_KEY  = "login__passkeyChallenges";
-    variables.PASSKEY_CHALLENGE_LIMIT = 5;
-
-    // Session key of the pending single sign-on round trip (see startSso()).
-    variables.PENDING_SSO_KEY = "login__pendingSso";
 
 
     /**
@@ -167,8 +143,7 @@ component
         // Clear before rotating: with cache-backed storage the pending login lives
         // under the OLD session id, and anything left there stays usable by whoever
         // planted that id. Then rotate before login(), so postLogin sees the new id.
-        clearPendingTwoFactor();
-        clearPendingSso();
+        clearPendingState();
 
         if ( !arguments.user.canAuthenticate() ) {
             throw(
@@ -339,31 +314,12 @@ component
      * ("code", "enrol" or "device"), `methodId`, `rememberMe`, `target`,
      * `sendFailed`. In the enrol stage also `enrolmentId` and
      * `verifiedMethodId`. It never holds a password, a code or a code's hash
-     * (the device stage keeps its code hash under `DEVICE_CODE_KEY`). A
+     * (the device stage's code hash is held apart, in PendingLogins). A
      * pending login stored before stages existed has no `stage`; read it with
      * getTwoFactorStage().
      */
     struct function getPendingTwoFactor() {
-
-        var pending = getPendingStorage().get( variables.PENDING_TWO_FACTOR_KEY, {} );
-
-        if (
-            isNull( pending ) ||
-            !isStruct( pending ) ||
-            !pending.keyExists( "userId" ) ||
-            !pending.keyExists( "expiresAt" ) ||
-            !isNumeric( pending.expiresAt )
-        ) {
-            return {};
-        }
-
-        if ( pending.expiresAt <= epochSeconds() ) {
-            clearPendingTwoFactor();
-            return {};
-        }
-
-        return pending;
-
+        return pendingLogins.getLogin();
     }
 
 
@@ -378,22 +334,7 @@ component
      * @changes The keys to set, for example `{ methodId: "email" }`.
      */
     void function updatePendingTwoFactor( required struct changes ) {
-
-        var pending = getPendingTwoFactor();
-
-        if ( pending.isEmpty() ) {
-            return;
-        }
-
-        for ( var key in arguments.changes ) {
-            if ( listFindNoCase( variables.PENDING_TWO_FACTOR_EDITABLE, key ) ) {
-                pending[ key ] = arguments.changes[ key ];
-            }
-        }
-
-        // Always write back: only a plain session scope keeps structs by reference.
-        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
-
+        pendingLogins.updateLogin( arguments.changes );
     }
 
 
@@ -401,14 +342,24 @@ component
      * clearPendingTwoFactor
      *
      * Removes the pending login, if any, and the set-up step or device code
-     * held for it.
+     * held for it. They belong to the pending login and end with it (finish,
+     * logout, expiry, a new password).
      */
     void function clearPendingTwoFactor() {
-        getPendingStorage().delete( variables.PENDING_TWO_FACTOR_KEY );
-        // The built-in set-up page's step and the device code belong to the pending
-        // login and end with it (finish, logout, expiry, a new password).
-        getPendingStorage().delete( variables.ENROLMENT_STEP_KEY );
-        getPendingStorage().delete( variables.DEVICE_CODE_KEY );
+        pendingLogins.clearLogin();
+    }
+
+
+    /**
+     * clearPendingState
+     *
+     * Ends everything bound to a pending login or a round trip: the pending
+     * login with its set-up step and device code, and the pending single
+     * sign-on. `completeLogin()` and the logout page call it. Open passkey
+     * challenges are kept: they are anonymous, and another tab may be using one.
+     */
+    void function clearPendingState() {
+        pendingLogins.clearAll();
     }
 
 
@@ -509,7 +460,7 @@ component
 
         var keys = {
             "methodId"  : methods.len() ? methods[ 1 ].id : "",
-            "expiresAt" : epochSeconds() + settings.twoFactor.pendingSeconds
+            "expiresAt" : pendingLogins.epochSeconds() + settings.twoFactor.pendingSeconds
         };
 
         if ( enrolOnly ) {
@@ -552,7 +503,7 @@ component
         var pending = {
             "userId"     : arguments.user.getId(),
             "via"        : arguments.via,
-            "expiresAt"  : epochSeconds() + settings.twoFactor.pendingSeconds,
+            "expiresAt"  : pendingLogins.epochSeconds() + settings.twoFactor.pendingSeconds,
             "stage"      : variables.STAGE_CODE,
             "methodId"   : "",
             "rememberMe" : (
@@ -573,7 +524,7 @@ component
         // someone could have planted before the password was typed.
         clearPendingTwoFactor();
         rotateSessionId();
-        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
+        pendingLogins.saveLogin( pending );
 
     }
 
@@ -789,7 +740,7 @@ component
 
         pending.append( enrolmentStage( arguments.verifiedMethodId ) );
 
-        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
+        pendingLogins.saveLogin( pending );
 
     }
 
@@ -942,7 +893,7 @@ component
             "stage"            : variables.STAGE_ENROL,
             "enrolmentId"      : randomBase64Url(),
             "verifiedMethodId" : arguments.verifiedMethodId,
-            "expiresAt"        : epochSeconds() + settings.twoFactor.enrolment.pendingSeconds
+            "expiresAt"        : pendingLogins.epochSeconds() + settings.twoFactor.enrolment.pendingSeconds
         };
     }
 
@@ -976,7 +927,7 @@ component
      * @expiresAt Seconds since 1970, as getPendingEnrolment() returns it.
      */
     numeric function secondsUntil( required numeric expiresAt ) {
-        return max( 0, arguments.expiresAt - epochSeconds() );
+        return max( 0, arguments.expiresAt - pendingLogins.epochSeconds() );
     }
 
 
@@ -1094,11 +1045,7 @@ component
 
         // Simple values only, so any session storage backend keeps it. The typed
         // destination is kept for Resend; only the masked one is ever shown.
-        getPendingStorage().set( variables.ENROLMENT_STEP_KEY, {
-            "enrolmentId"      : arguments.enrolment.enrolmentId,
-            "destinationInput" : arguments.destination,
-            "step"             : clean
-        } );
+        pendingLogins.holdEnrolmentStep( arguments.enrolment.enrolmentId, arguments.destination, clean );
 
         return clean;
 
@@ -1117,7 +1064,7 @@ component
      */
     struct function resendTwoFactorEnrolmentStep( required struct enrolment ) {
 
-        var held = getHeldEnrolmentStep( arguments.enrolment.enrolmentId );
+        var held = pendingLogins.getEnrolmentStep( arguments.enrolment.enrolmentId );
 
         if ( held.isEmpty() || !held.step.canResend ) {
             throw( type = "twoFactorEnrolmentIncomplete", message = "There is no code to send again." );
@@ -1137,7 +1084,7 @@ component
      * @enrolmentId The pending login's enrolmentId.
      */
     struct function getTwoFactorEnrolmentStep( required string enrolmentId ) {
-        var held = getHeldEnrolmentStep( arguments.enrolmentId );
+        var held = pendingLogins.getEnrolmentStep( arguments.enrolmentId );
         return held.isEmpty() ? {} : held.step;
     }
 
@@ -1148,7 +1095,7 @@ component
      * Forgets the held set-up step, so the page shows the method picker again.
      */
     void function clearTwoFactorEnrolmentStep() {
-        getPendingStorage().delete( variables.ENROLMENT_STEP_KEY );
+        pendingLogins.clearEnrolmentStep();
     }
 
 
@@ -1169,7 +1116,7 @@ component
      */
     struct function confirmTwoFactorEnrolmentStep( required struct enrolment, required string code ) {
 
-        var held = getHeldEnrolmentStep( arguments.enrolment.enrolmentId );
+        var held = pendingLogins.getEnrolmentStep( arguments.enrolment.enrolmentId );
 
         if ( held.isEmpty() ) {
             throw( type = "twoFactorEnrolmentIncomplete", message = "There is no set-up step to confirm." );
@@ -1223,39 +1170,6 @@ component
             "message"       : left( simpleText( result, "message", "" ), 300 ),
             "recoveryCodes" : confirmed ? codes : []
         };
-
-    }
-
-
-    /**
-     * getHeldEnrolmentStep
-     *
-     * The held `{ enrolmentId, destinationInput, step }`, or `{}` when there is
-     * none or its enrolmentId does not match (compared case-sensitively).
-     *
-     * @enrolmentId The pending login's enrolmentId.
-     */
-    private struct function getHeldEnrolmentStep( required string enrolmentId ) {
-
-        var held = getPendingStorage().get( variables.ENROLMENT_STEP_KEY, {} );
-
-        if (
-            isNull( held ) ||
-            !isStruct( held ) ||
-            !held.keyExists( "enrolmentId" ) ||
-            !held.keyExists( "step" ) ||
-            !isStruct( held.step ) ||
-            !len( arguments.enrolmentId ) ||
-            compare( held.enrolmentId, arguments.enrolmentId ) != 0
-        ) {
-            return {};
-        }
-
-        if ( !held.keyExists( "destinationInput" ) ) {
-            held[ "destinationInput" ] = "";
-        }
-
-        return held;
 
     }
 
@@ -1421,11 +1335,11 @@ component
             arguments.context,
             {
                 "stage"     : variables.STAGE_DEVICE,
-                "expiresAt" : epochSeconds() + deviceVerification.getCodeSeconds()
+                "expiresAt" : pendingLogins.epochSeconds() + deviceVerification.getCodeSeconds()
             }
         );
 
-        holdDeviceCode( code.hash );
+        pendingLogins.holdDeviceCode( code.hash );
 
         return true;
 
@@ -1470,35 +1384,15 @@ component
         outcome.user    = user;
         outcome.pending = pending;
 
-        var codeHash = deviceVerification.hashSignInCode( trim( arguments.code ) );
+        // Counts the try before comparing, under a lock per user (see PendingLogins).
+        outcome.result = pendingLogins.tryDeviceCode(
+            pending.userId,
+            deviceVerification.hashSignInCode( trim( arguments.code ) )
+        );
 
-        // No return inside the lock: engines differ on leaving a lock body early.
-        lock name="cblogin-device-code-#pending.userId#" type="exclusive" timeout="5" {
-
-            var held = getPendingStorage().get( variables.DEVICE_CODE_KEY, {} );
-
-            if ( isNull( held ) || !isStruct( held ) || !held.keyExists( "codeHash" ) || !held.keyExists( "attempts" ) || !isNumeric( held.attempts ) ) {
-                clearPendingTwoFactor();
-                outcome.user = "";
-            } else {
-
-                // Count the try first: a crash or a parallel request can never skip it.
-                held.attempts = held.attempts + 1;
-                getPendingStorage().set( variables.DEVICE_CODE_KEY, held );
-
-                if ( compare( held.codeHash, codeHash ) == 0 ) {
-                    // Single use: gone before the login is even finished.
-                    getPendingStorage().delete( variables.DEVICE_CODE_KEY );
-                    outcome.result = "ok";
-                } else if ( held.attempts >= variables.DEVICE_CODE_ATTEMPTS ) {
-                    clearPendingTwoFactor();
-                    outcome.result = "exhausted";
-                } else {
-                    outcome.result = "wrong";
-                }
-
-            }
-
+        // No code was held, so the pending login ended: there is nobody to report.
+        if ( outcome.result == "missing" ) {
+            outcome.user = "";
         }
 
         return outcome;
@@ -1544,11 +1438,11 @@ component
             return "failed";
         }
 
-        holdDeviceCode( code.hash );
+        pendingLogins.holdDeviceCode( code.hash );
 
         // The expiry is not in the editable allowlist, so it is written here.
-        pending.expiresAt = epochSeconds() + deviceVerification.getCodeSeconds();
-        getPendingStorage().set( variables.PENDING_TWO_FACTOR_KEY, pending );
+        pending.expiresAt = pendingLogins.epochSeconds() + deviceVerification.getCodeSeconds();
+        pendingLogins.saveLogin( pending );
 
         return "sent";
 
@@ -1647,21 +1541,6 @@ component
 
 
     /**
-     * holdDeviceCode
-     *
-     * Keeps a new sign-in code's hash for the pending login, with no tries used.
-     *
-     * @codeHash The code's hash from `DeviceVerification.newCode()`.
-     */
-    private void function holdDeviceCode( required string codeHash ) {
-        getPendingStorage().set( variables.DEVICE_CODE_KEY, {
-            "codeHash" : arguments.codeHash,
-            "attempts" : 0
-        } );
-    }
-
-
-    /**
      * failDeviceCheckOpen
      *
      * Lets a sign-in through without a device check because the code could
@@ -1733,7 +1612,7 @@ component
             return {};
         }
 
-        rememberPasskeyChallenge( options.challenge );
+        pendingLogins.holdChallenge( options.challenge, pendingLogins.epochSeconds() + settings.passkeys.pendingSeconds );
 
         return options;
 
@@ -1760,7 +1639,9 @@ component
      */
     any function verifyPasskey( required struct credential, required string challenge ) {
 
-        if ( !takePasskeyChallenge( arguments.challenge ) ) {
+        // The shape is checked here, before the session is touched. PendingLogins is a
+        // leaf and cannot call isValidPasskeyChallenge() itself.
+        if ( !isValidPasskeyChallenge( arguments.challenge ) || !pendingLogins.takeChallenge( arguments.challenge ) ) {
             throwPasskeyRejected( "Passkey challenge unknown or expired" );
         }
 
@@ -1824,96 +1705,6 @@ component
     boolean function isValidPasskeyChallenge( required any challenge ) {
         return isSimpleValue( arguments.challenge )
             && reFind( "^[A-Za-z0-9_-]{16,512}$", arguments.challenge ) > 0;
-    }
-
-
-    /**
-     * rememberPasskeyChallenge
-     *
-     * Adds a challenge to the session's list of open ones. Several stay open
-     * at once, so a second tab or a page restored by the back button still
-     * works. The list is capped; the oldest drop out first.
-     *
-     * Stored as an array of `{ challenge, expiresAt }` rather than a struct
-     * keyed by challenge, because struct keys are case-insensitive and a
-     * base64url challenge is not.
-     *
-     * @challenge The base64url challenge to remember.
-     */
-    private void function rememberPasskeyChallenge( required string challenge ) {
-
-        var open = getOpenPasskeyChallenges();
-
-        open.append( {
-            "challenge" : arguments.challenge,
-            "expiresAt" : epochSeconds() + settings.passkeys.pendingSeconds
-        } );
-
-        while ( open.len() > variables.PASSKEY_CHALLENGE_LIMIT ) {
-            open.deleteAt( 1 );
-        }
-
-        // Always write back: only a plain session scope keeps arrays by reference.
-        getPendingStorage().set( variables.PASSKEY_CHALLENGES_KEY, open );
-
-    }
-
-
-    /**
-     * takePasskeyChallenge
-     *
-     * Removes a challenge from the open list and returns true when it was
-     * there and had not expired. Compared case-sensitively.
-     *
-     * @challenge The challenge the browser posted back.
-     */
-    private boolean function takePasskeyChallenge( required string challenge ) {
-
-        if ( !isValidPasskeyChallenge( arguments.challenge ) ) {
-            return false;
-        }
-
-        var open  = getOpenPasskeyChallenges();
-        var found = false;
-        var kept  = [];
-
-        for ( var item in open ) {
-            if ( !found && compare( item.challenge, arguments.challenge ) == 0 ) {
-                found = true;
-            } else {
-                kept.append( item );
-            }
-        }
-
-        getPendingStorage().set( variables.PASSKEY_CHALLENGES_KEY, kept );
-
-        return found;
-
-    }
-
-
-    /**
-     * getOpenPasskeyChallenges
-     *
-     * Returns the session's open challenges that have not expired, dropping
-     * anything malformed.
-     */
-    private array function getOpenPasskeyChallenges() {
-
-        var stored = getPendingStorage().get( variables.PASSKEY_CHALLENGES_KEY, [] );
-        var now    = epochSeconds();
-
-        if ( isNull( stored ) || !isArray( stored ) ) {
-            return [];
-        }
-
-        return stored.filter( function( item ) {
-            return isStruct( item )
-                && item.keyExists( "challenge" ) && isSimpleValue( item.challenge )
-                && item.keyExists( "expiresAt" ) && isNumeric( item.expiresAt )
-                && item.expiresAt > now;
-        } );
-
     }
 
 
@@ -2068,13 +1859,13 @@ component
             throw( type = "ssoUnavailable", message = "The SSO provider returned a malformed result." );
         }
 
-        getPendingStorage().set( variables.PENDING_SSO_KEY, {
+        pendingLogins.holdSso( {
             "providerId"  : arguments.providerId,
             "state"       : state,
             "flow"        : duplicate( result.flow ),
             "callbackUrl" : arguments.callbackUrl,
             "target"      : arguments.target,
-            "expiresAt"   : epochSeconds() + settings.sso.pendingSeconds
+            "expiresAt"   : pendingLogins.epochSeconds() + settings.sso.pendingSeconds
         } );
 
         return result.url;
@@ -2090,26 +1881,7 @@ component
      * first makes every callback single use, whatever happens next.
      */
     struct function takePendingSso() {
-
-        var pending = getPendingStorage().get( variables.PENDING_SSO_KEY, {} );
-        clearPendingSso();
-
-        if (
-            isNull( pending ) ||
-            !isStruct( pending ) ||
-            !pending.keyExists( "providerId" ) || !isSimpleValue( pending.providerId ) ||
-            !pending.keyExists( "state" ) || !isSimpleValue( pending.state ) || !len( pending.state ) ||
-            !pending.keyExists( "flow" ) || !isStruct( pending.flow ) ||
-            !pending.keyExists( "callbackUrl" ) || !isSimpleValue( pending.callbackUrl ) ||
-            !pending.keyExists( "target" ) || !isSimpleValue( pending.target ) ||
-            !pending.keyExists( "expiresAt" ) || !isNumeric( pending.expiresAt ) ||
-            pending.expiresAt <= epochSeconds()
-        ) {
-            return {};
-        }
-
-        return pending;
-
+        return pendingLogins.takeSso();
     }
 
 
@@ -2184,7 +1956,7 @@ component
      * Removes the pending single sign-on, if any.
      */
     void function clearPendingSso() {
-        getPendingStorage().delete( variables.PENDING_SSO_KEY );
+        pendingLogins.clearSso();
     }
 
 
@@ -2307,29 +2079,6 @@ component
     private boolean function invokeSessionRotate() {
         sessionRotate();
         return true;
-    }
-
-
-    /**
-     * getPendingStorage
-     *
-     * Returns the session storage cbAuth itself uses, so the pending login
-     * lives and dies with the same session as the login it leads to.
-     */
-    private any function getPendingStorage() {
-        return wirebox.getInstance( "SessionStorage@cbauth" );
-    }
-
-
-    /**
-     * epochSeconds
-     *
-     * Returns the current time as whole seconds since 1970. A plain number
-     * stores and compares the same way on every engine and storage backend,
-     * which a date object does not.
-     */
-    private numeric function epochSeconds() {
-        return int( createObject( "java", "java.lang.System" ).currentTimeMillis() / 1000 );
     }
 
 
@@ -2844,7 +2593,6 @@ component
     void function logOut() {
 
         var auth = getAuth();
-        var user = auth.getUser();
         auth.logout();
         forgetMe();
 
@@ -2854,431 +2602,80 @@ component
     /**
      * resolveTheme
      *
-     * Validates `settings.styling` and returns everything the login layout needs
-     * to render the standalone look: the class prefix, the colour-mode rules the
-     * boot script reads, which stylesheets to load, and the accent CSS. It is the
-     * single source of truth for the valid `theme` and `palette` values.
-     *
-     * Deprecated and unknown values are mapped and logged ONCE per value for the
-     * life of the app (see `warnOnce()`), not on every request.
-     *
-     * Returned struct (3.0):
-     *   provider       - False here; true once a theme provider supplied the theme.
-     *   prefix         - Class prefix for kit blocks in the views ("login").
-     *   name           - Stamped as `<html data-theme-name>` ("login").
-     *   mode           - `styling.theme` after deprecations: auto, light, dark or unstyled.
-     *   modes          - Modes the page supports, space separated, first preferred.
-     *   defaultMode    - auto, light or dark: what the boot script uses with no saved choice.
-     *   initialMode    - The concrete mode the server prints in `<html data-theme>`.
-     *   allowUserMode  - Whether a saved choice applies (false: these pages have no picker).
-     *   modeStorageKey - localStorage key the boot script reads ("" = none).
-     *   legacyModeKey  - Older key the boot script migrates once ("" = none).
-     *   shipKit        - Whether to load the kit + module stylesheet (standalone.scss).
-     *   shipModuleCss  - Whether the module's own blocks ship (always with the kit here).
-     *   palette        - A valid kit palette name, or "".
-     *   paletteEntry   - That palette's Vite entry key, or "".
-     *   accent         - The accepted accent colour as configured, or "" when it was
-     *                    empty or rejected. For reference only; the layout prints accentCss.
-     *   accentCss      - The accent ramp from AccentPalette, or "". Computed hex only:
-     *                    the host's string never reaches the page.
-     *   headMarkup     - Raw head markup from a provider ("" here).
-     *   htmlAttributes - Extra `<html>` attributes from a provider ({} here).
-     *   logo           - Logo URL for the brand area ("" = the module's own light and dark logos).
-     *
-     * With a provider theme (see `ILoginThemeProvider`), the result is passed through
-     * `mergeProviderTheme()`, which validates the provider's values over these.
-     *
-     * The 2.x keys (key, bodyClass, bsColorMode, shipStructural, shipTheme) were
-     * removed in 3.0 with the Bootstrap layout.
+     * The single source of truth for the valid `theme` and `palette` values:
+     * validates `settings.styling` and returns `prc.theme`. Delegates to
+     * `LoginTheme.resolveTheme()`, which documents the returned keys.
      *
      * @styling       The module's settings.styling struct.
      * @providerTheme What the configured theme provider returned for this request
      *                ({} = none, or it failed; see `fetchProviderTheme()`).
      */
     struct function resolveTheme( required struct styling, struct providerTheme = {} ) {
-
-        var requested = arguments.styling.keyExists( "theme" ) ? trim( arguments.styling.theme ) : "auto";
-        var mode      = resolveThemeMode( requested );
-        var shipCss   = ( mode != "unstyled" );
-
-        var palette = "";
-        if ( shipCss && arguments.styling.keyExists( "palette" ) ) {
-            palette = resolvePalette( arguments.styling.palette );
-        }
-
-        var accentCss = "";
-        var seed      = arguments.styling.keyExists( "accent" ) ? trim( arguments.styling.accent ) : "";
-        if ( shipCss && len( seed ) ) {
-            accentCss = accentPalette.tokensFor( seed );
-            if ( !len( accentCss ) ) {
-                warnOnce(
-                    "accent:" & lCase( seed ),
-                    "login: styling.accent '#left( seed, 64 )#' is not a ##rgb, ##rrggbb or oklch() colour, so it is ignored. "
-                    & "3.0 builds the kit's accent ramp from the colour and needs one of those forms."
-                );
-            }
-        }
-
-        var theme = {
-            "provider"       : false,
-            "prefix"         : "login",
-            "name"           : "login",
-            "mode"           : mode,
-            "modes"          : ( mode == "light" ? "light" : mode == "dark" ? "dark" : "light dark" ),
-            "defaultMode"    : ( listFind( "light,dark", mode ) ? mode : "auto" ),
-            // `auto` paints light until the boot script reads the OS, so a visitor
-            // without JavaScript gets light.
-            "initialMode"    : ( mode == "dark" ? "dark" : "light" ),
-            "allowUserMode"  : false,
-            "modeStorageKey" : "",
-            "legacyModeKey"  : "",
-            "shipKit"        : shipCss,
-            "shipModuleCss"  : shipCss,
-            "palette"        : palette,
-            "paletteEntry"   : ( len( palette ) ? "resources/kits/nocturne/themes/#palette#.css" : "" ),
-            "accent"         : ( len( accentCss ) ? seed : "" ),
-            "accentCss"      : accentCss,
-            "headMarkup"     : "",
-            "htmlAttributes" : {},
-            "logo"           : ( arguments.styling.keyExists( "logo" ) ? trim( arguments.styling.logo ) : "" )
-        };
-
-        if ( !structIsEmpty( arguments.providerTheme ) ) {
-            return mergeProviderTheme( theme, arguments.providerTheme );
-        }
-        return theme;
+        return loginTheme.resolveTheme( arguments.styling, arguments.providerTheme );
     }
 
 
     /**
      * fetchProviderTheme
      *
-     * Asks the configured theme provider (`settings.themeProvider`) for this request's
-     * theme. Soft-fails like `rememberMeService`: a provider that cannot be resolved,
-     * throws, or returns something other than a struct is logged once and treated as
-     * absent, so the login page renders its standalone look instead of an error. A
-     * broken provider must never lock users out.
-     *
-     * The answer is kept in `prc._loginProviderTheme` for the rest of the request:
-     * `handlers/Widgets.cfc` runs another event, so `applyLayout()` can run twice.
+     * Asks the host's theme provider for this request's theme, soft-failing to
+     * `{}`. Delegates to `LoginTheme.fetchProviderTheme()`.
      *
      * @event The current request context.
      * @prc   The private request collection (holds the per-request memo).
      */
     struct function fetchProviderTheme( required any event, required struct prc ) {
-
-        if ( !len( settings.themeProvider ) ) {
-            return {};
-        }
-        if ( structKeyExists( arguments.prc, "_loginProviderTheme" ) ) {
-            return arguments.prc._loginProviderTheme;
-        }
-
-        var result = {};
-        try {
-            var answer = wirebox.getInstance( settings.themeProvider ).getLoginTheme( arguments.event );
-            if ( !isNull( answer ) && isStruct( answer ) ) {
-                result = answer;
-            } else {
-                warnOnce(
-                    "provider:notstruct",
-                    "login: theme provider '#settings.themeProvider#' did not return a struct; using the standalone look.",
-                    "error"
-                );
-            }
-        } catch ( any e ) {
-            warnOnce(
-                "provider:" & e.type & ":" & e.message,
-                "login: theme provider '#settings.themeProvider#' failed (#e.type#: #e.message#); using the standalone look.",
-                "error"
-            );
-        }
-
-        arguments.prc._loginProviderTheme = result;
-        return result;
+        return loginTheme.fetchProviderTheme( arguments.event, arguments.prc );
     }
 
 
     /**
      * mergeProviderTheme
      *
-     * Validates a theme provider's answer and lays it over the standalone theme. Every
-     * value is checked; an invalid one keeps the standalone value (or the documented
-     * default), and unknown keys are ignored. Without a valid `prefix` the provider is
-     * ignored entirely and the standalone theme comes back unchanged (logged once).
-     *
-     * Under a provider the module ships no kit, palette or accent of its own: the
-     * provider's `headMarkup` brings them. `unstyled` still drops the module CSS, but
-     * `headMarkup` is printed anyway, because it is the host's own choice.
+     * Validates a theme provider's answer and lays it over the standalone
+     * theme. Delegates to `LoginTheme.mergeProviderTheme()`.
      *
      * @theme    The standalone theme from `resolveTheme()`.
      * @provider What the provider returned.
      */
     struct function mergeProviderTheme( required struct theme, required struct provider ) {
-
-        var p = arguments.provider;
-
-        var prefix = p.keyExists( "prefix" ) && isSimpleValue( p.prefix ) ? trim( p.prefix ) : "";
-        if ( !reFind( "^[a-z][a-z0-9]*$", prefix ) ) {
-            warnOnce(
-                "provider:prefix:" & left( prefix, 64 ),
-                "login: theme provider '#settings.themeProvider#' returned no valid prefix ('#left( prefix, 64 )#'); "
-                & "it must be lowercase letters and digits, starting with a letter. Using the standalone look.",
-                "error"
-            );
-            return arguments.theme;
-        }
-
-        var merged = duplicate( arguments.theme );
-        merged[ "provider" ] = true;
-        merged[ "prefix" ]   = prefix;
-        merged[ "name" ]     = providerValue( p, "name", "^[a-z][a-z0-9-]*$", prefix );
-
-        // Modes: light and/or dark, in the provider's order, no repeats.
-        var modes = [];
-        if ( p.keyExists( "modes" ) && isSimpleValue( p.modes ) ) {
-            for ( var m in listToArray( lCase( p.modes ), " " ) ) {
-                if ( listFind( "light,dark", m ) && !arrayFind( modes, m ) ) {
-                    modes.append( m );
-                }
-            }
-        }
-        if ( !arrayLen( modes ) ) {
-            modes = [ "light", "dark" ];
-        }
-        merged[ "modes" ]       = arrayToList( modes, " " );
-        merged[ "defaultMode" ] = providerValue( p, "defaultMode", "^(auto|light|dark)$", "auto" );
-        var initial             = providerValue( p, "initialMode", "^(light|dark)$", "" );
-        merged[ "initialMode" ] = arrayFind( modes, initial ) ? initial : modes[ 1 ];
-
-        merged[ "allowUserMode" ]  = p.keyExists( "allowUserMode" ) && isBoolean( p.allowUserMode ) && p.allowUserMode;
-        merged[ "modeStorageKey" ] = providerValue( p, "modeStorageKey", "^[a-z0-9_-]*$", "" );
-        merged[ "legacyModeKey" ]  = providerValue( p, "legacyModeKey", "^[a-z0-9_-]*$", "" );
-
-        // Trusted: built by the host's own code (see ILoginThemeProvider).
-        merged[ "headMarkup" ] = p.keyExists( "headMarkup" ) && isSimpleValue( p.headMarkup ) ? p.headMarkup : "";
-
-        // Extra <html> attributes: data-* only, simple values, nothing the module owns.
-        // Sorted, so the markup is the same on every engine.
-        var attributes = structNew( "ordered" );
-        if ( p.keyExists( "htmlAttributes" ) && isStruct( p.htmlAttributes ) ) {
-            var names = structKeyArray( p.htmlAttributes );
-            arraySort( names, "textnocase" );
-            for ( var attrName in names ) {
-                var key = lCase( attrName );
-                if ( reFind( "^data-[a-z0-9-]+$", key )
-                    && !reFind( "^data-(theme|mode-|login-)", key )
-                    && isSimpleValue( p.htmlAttributes[ attrName ] ) ) {
-                    attributes[ key ] = p.htmlAttributes[ attrName ];
-                }
-            }
-        }
-        merged[ "htmlAttributes" ] = attributes;
-
-        if ( p.keyExists( "logo" ) && isSimpleValue( p.logo ) && len( trim( p.logo ) ) ) {
-            merged[ "logo" ] = trim( p.logo );
-        }
-
-        // The provider brings the kit, palette and accent; the module only adds its own blocks.
-        var shipModuleCss = !( p.keyExists( "shipModuleCss" ) && isBoolean( p.shipModuleCss ) && !p.shipModuleCss );
-        merged[ "shipKit" ]       = false;
-        merged[ "shipModuleCss" ] = shipModuleCss && arguments.theme.mode != "unstyled";
-        merged[ "palette" ]       = "";
-        merged[ "paletteEntry" ]  = "";
-        merged[ "accentCss" ]     = "";
-
-        return merged;
-    }
-
-
-    /**
-     * providerValue
-     *
-     * One simple value from a provider theme when it matches the pattern, else the
-     * fallback.
-     *
-     * @provider The provider's struct.
-     * @key      The key to read.
-     * @pattern  A regex the value must match (case-sensitive).
-     * @fallback What to use when the key is missing or invalid.
-     */
-    private string function providerValue( required struct provider, required string key, required string pattern, required string fallback ) {
-        if ( arguments.provider.keyExists( arguments.key ) && isSimpleValue( arguments.provider[ arguments.key ] ) ) {
-            var value = trim( arguments.provider[ arguments.key ] );
-            if ( reFind( arguments.pattern, value ) ) {
-                return value;
-            }
-        }
-        return arguments.fallback;
-    }
-
-
-    /**
-     * resolveThemeMode
-     *
-     * Maps a `styling.theme` value to a 3.0 mode: auto, light, dark or unstyled.
-     * Deprecated 2.x values map to their nearest 3.0 value, and they and unknown
-     * values are logged once each.
-     *
-     * @requested The configured theme value (any casing).
-     */
-    private string function resolveThemeMode( required string requested ) {
-
-        var value = lCase( arguments.requested );
-
-        if ( listFind( "auto,light,dark,unstyled", value ) ) {
-            return value;
-        }
-
-        if ( listFind( "simpleauto,simplelight,simpledark", value ) ) {
-            var mapped = replace( value, "simple", "" );
-            warnOnce(
-                "theme:" & value,
-                "login: styling.theme '#arguments.requested#' is deprecated in 3.0; using '#mapped#'. "
-                & "The glass and flat looks were replaced by the Nocturne kit."
-            );
-            return mapped;
-        }
-
-        if ( value == "none" ) {
-            warnOnce(
-                "theme:none",
-                "login: styling.theme 'none' is deprecated in 3.0; using 'auto'. The --login-* colour tokens it relied on no longer exist. "
-                & "Restyle with styling.additionalStylesheet over the kit's --ntn-* tokens, or use 'unstyled' to ship no module CSS."
-            );
-            return "auto";
-        }
-
-        warnOnce(
-            "theme:" & value,
-            "login: unknown styling.theme '#left( arguments.requested, 64 )#'; falling back to 'auto'. Valid values: auto, light, dark, unstyled."
-        );
-        return "auto";
-    }
-
-
-    /**
-     * resolvePalette
-     *
-     * Returns the palette name when it is one the build produced, else "" (with
-     * a warning logged once). Checking against the built manifest, rather than a
-     * hard-coded list, means a palette the layout asks mixr for always exists, so
-     * a kit upgrade can never turn a setting into an `EntryNotFound` error.
-     *
-     * @requested The configured palette name.
-     */
-    private string function resolvePalette( required string requested ) {
-
-        var value = lCase( trim( arguments.requested ) );
-        if ( !len( value ) ) {
-            return "";
-        }
-
-        var valid = getPaletteNames();
-        if ( arrayFind( valid, value ) ) {
-            return value;
-        }
-
-        warnOnce(
-            "palette:" & value,
-            "login: unknown styling.palette '#left( arguments.requested, 64 )#'; using the kit's default accent. "
-            & "Valid values: #( arrayLen( valid ) ? arrayToList( valid, ', ' ) : '(none built)' )#."
-        );
-        return "";
+        return loginTheme.mergeProviderTheme( arguments.theme, arguments.provider );
     }
 
 
     /**
      * getPaletteNames
      *
-     * The kit palettes present in `includes/vite-manifest.json`, read once and
-     * kept for the life of the singleton. An unreadable manifest yields an
-     * empty list (and one logged error), so every palette setting is ignored
-     * rather than breaking the page.
+     * The kit palettes in the built Vite manifest. Delegates to
+     * `LoginTheme.getPaletteNames()`.
      */
     array function getPaletteNames() {
+        return loginTheme.getPaletteNames();
+    }
 
-        if ( structKeyExists( variables, "paletteNames" ) ) {
-            return variables.paletteNames;
-        }
 
-        var names = [];
-        try {
-            var manifest = deserializeJSON( fileRead( moduleConfig.path & "/includes/vite-manifest.json" ) );
-            for ( var entry in manifest ) {
-                if ( reFind( variables.PALETTE_ENTRY_PATTERN, entry ) ) {
-                    names.append( reReplace( entry, variables.PALETTE_ENTRY_PATTERN, "\1" ) );
-                }
-            }
-            arraySort( names, "text" );
-        } catch ( any e ) {
-            warnOnce( "manifest", "login: could not read the Vite manifest to list the kit palettes (#e.message#); styling.palette is ignored.", "error" );
-        }
-
-        variables.paletteNames = names;
-        return names;
+    /**
+     * getBootScriptHash
+     *
+     * A short hash of the colour-mode boot script, for cache busting.
+     * Delegates to `LoginTheme.getBootScriptHash()`.
+     */
+    string function getBootScriptHash() {
+        return loginTheme.getBootScriptHash();
     }
 
 
     /**
      * resolveSecurityHeaders
      *
-     * Validates `settings.securityHeaders` and returns the response headers the
-     * login pages should send. Only headers with a usable value are included, so
-     * an empty setting means that header is not sent at all.
-     *
-     * Every value is checked before it is emitted. An unrecognized
-     * `frameOptions` or `referrerPolicy` value is dropped and logged rather than
-     * sent, because a typo that silently disables a security header is worse
-     * than a missing one you can see in the log. Values containing a carriage
-     * return or line feed are dropped as well, which blocks response splitting
-     * through a host's configuration.
-     *
-     * The module ships NO Content-Security-Policy. A CSP applies to the whole
-     * page, and only the host knows which script, style and frame sources its
-     * login page needs. See "Response security headers" in docs/configuration.md.
+     * Validates `settings.securityHeaders` and returns the headers the login
+     * pages send. The module ships no Content-Security-Policy. Delegates to
+     * `SecurityHeaders.resolve()`.
      *
      * @securityHeaders The module's settings.securityHeaders struct.
      */
     struct function resolveSecurityHeaders( required struct securityHeaders ) {
-
-        var config = arguments.securityHeaders;
-
-        // Fall back to the shipped defaults so a partial struct is safe.
-        var csp      = config.keyExists( "contentSecurityPolicy" ) ? trim( config.contentSecurityPolicy ) : "";
-        var frame    = config.keyExists( "frameOptions" )          ? trim( config.frameOptions )          : "SAMEORIGIN";
-        var referrer = config.keyExists( "referrerPolicy" )        ? trim( config.referrerPolicy )        : "strict-origin";
-
-        // Ordered so the emitted headers keep a predictable order across engines.
-        var headers = structNew( "ordered" );
-
-        // The policy is free-form, so it only gets the header-injection check.
-        if ( len( csp ) && isEmittableHeaderValue( "Content-Security-Policy", csp ) ) {
-            headers[ "Content-Security-Policy" ] = csp;
-        }
-
-        // ALLOW-FROM was removed from the spec, so these are the only two values
-        // browsers still honor.
-        if ( len( frame ) ) {
-            var frameIdx = listFindNoCase( "DENY,SAMEORIGIN", frame );
-            if ( frameIdx ) {
-                headers[ "X-Frame-Options" ] = uCase( frame );
-            } else {
-                logger.warn( "login: unknown securityHeaders.frameOptions '#frame#'; header not sent. Valid values: DENY, SAMEORIGIN." );
-            }
-        }
-
-        if ( len( referrer ) ) {
-            var validReferrer = "no-referrer,no-referrer-when-downgrade,origin,origin-when-cross-origin,same-origin,strict-origin,strict-origin-when-cross-origin,unsafe-url";
-            var referrerIdx   = listFindNoCase( validReferrer, referrer );
-            if ( referrerIdx ) {
-                headers[ "Referrer-Policy" ] = listGetAt( validReferrer, referrerIdx );
-            } else {
-                logger.warn( "login: unknown securityHeaders.referrerPolicy '#referrer#'; header not sent. Valid values: #validReferrer#." );
-            }
-        }
-
-        return headers;
+        return variables.securityHeaders.resolve( arguments.securityHeaders );
     }
 
 
@@ -3289,7 +2686,8 @@ component
      * handler. It publishes the login settings, theme and resolved security
      * headers, sends those headers, then initializes the script and style
      * arrays. It does not set `prc.entryPoint`, `prc.viewConfig`, or the
-     * response status.
+     * response status. The theme comes from `LoginTheme` and the headers from
+     * `SecurityHeaders`; this method wires them together.
      *
      * The security headers are sent here rather than from `layouts/Main.cfm`
      * because the layout is replaceable: `layoutParentLookup` lets a host shadow
@@ -3308,18 +2706,10 @@ component
         );
 
         arguments.prc.settings        = settings;
-        arguments.prc.theme           = resolveTheme( settings.styling, fetchProviderTheme( arguments.event, arguments.prc ) );
-        arguments.prc.securityHeaders = resolveSecurityHeaders( settings.securityHeaders );
+        arguments.prc.theme           = loginTheme.forRequest( arguments.event, arguments.prc );
+        arguments.prc.securityHeaders = variables.securityHeaders.resolve( settings.securityHeaders );
 
-        // The colour-mode boot script is a plain file under includes/boot/, served by
-        // the module itself (not a Vite entry), so its URL is built here. The content
-        // hash in the query string changes whenever the file does, so a browser never
-        // runs a stale copy. `version` busts the cache of queued prc.styles files.
-        var moduleRoot = arguments.event.getModuleRoot( "cblogin" );
-        arguments.prc.theme[ "bootScriptUrl" ] = moduleRoot & "/includes/boot/mode-boot.js?v=" & getBootScriptHash();
-        arguments.prc.theme[ "version" ]       = moduleConfig.keyExists( "version" ) ? moduleConfig.version : "";
-
-        emitSecurityHeaders( arguments.event, arguments.prc.securityHeaders );
+        variables.securityHeaders.emit( arguments.event, arguments.prc.securityHeaders );
 
         if ( !structKeyExists( arguments.prc, "scripts" ) ) {
             arguments.prc.scripts = [];
@@ -3328,113 +2718,6 @@ component
             arguments.prc.styles = [];
         }
 
-    }
-
-
-    /**
-     * getBootScriptHash
-     *
-     * A short hash of `includes/boot/mode-boot.js`, read once and kept for the
-     * life of the singleton. Used to cache-bust the boot script URL. Falls back
-     * to the module version if the file cannot be read.
-     */
-    string function getBootScriptHash() {
-
-        if ( !structKeyExists( variables, "bootScriptHash" ) ) {
-            try {
-                variables.bootScriptHash = left( lCase( hash( fileRead( moduleConfig.path & "/includes/boot/mode-boot.js" ), "MD5" ) ), 10 );
-            } catch ( any e ) {
-                variables.bootScriptHash = moduleConfig.keyExists( "version" ) ? moduleConfig.version : "0";
-            }
-        }
-        return variables.bootScriptHash;
-    }
-
-
-    /**
-     * warnOnce
-     *
-     * Logs a configuration problem the first time it is seen and stays quiet
-     * after that. LoginService is a singleton, so the memo lasts for the life of
-     * the app (until a reinit). Theme settings are resolved on every request, and
-     * without this a single bad value would write the same warning on every page
-     * view.
-     *
-     * @key     Identifies the problem; the same key logs only once.
-     * @message The log message.
-     * @level   "warn" (default) or "error".
-     */
-    private void function warnOnce( required string key, required string message, string level = "warn" ) {
-
-        if ( !structKeyExists( variables, "warnedOnce" ) ) {
-            variables.warnedOnce = {};
-        }
-        if ( variables.warnedOnce.keyExists( arguments.key ) ) {
-            return;
-        }
-        variables.warnedOnce[ arguments.key ] = true;
-
-        if ( arguments.level == "error" ) {
-            logger.error( arguments.message );
-        } else {
-            logger.warn( arguments.message );
-        }
-    }
-
-
-    /**
-     * emitSecurityHeaders
-     *
-     * Sends each resolved header on the response.
-     *
-     * `setHTTPHeader()` calls the servlet response's `setHeader()`, which
-     * REPLACES an existing header of the same name. `cfheader` appends instead,
-     * and two `Content-Security-Policy` headers are enforced as their
-     * intersection with no error reported anywhere. Replacing guarantees exactly
-     * one header per name.
-     *
-     * The `name` and `value` arguments MUST be named. `setHTTPHeader()` takes
-     * `statusCode` first and branches on whether it was passed, so a positional
-     * call sets a status code instead of a header.
-     *
-     * `event` is declared `any` because BoxLang enforces declared types and
-     * cannot resolve a bare `RequestContext` name.
-     *
-     * @event   The current request context.
-     * @headers The resolved header name/value pairs.
-     */
-    private void function emitSecurityHeaders( required any event, required struct headers ) {
-
-        for ( var headerName in arguments.headers ) {
-            arguments.event.setHTTPHeader(
-                name  = headerName,
-                value = arguments.headers[ headerName ]
-            );
-        }
-
-    }
-
-
-    /**
-     * isEmittableHeaderValue
-     *
-     * Returns false when a configured header value contains a carriage return or
-     * line feed. Those characters would end the header early and let the rest of
-     * the value be read as additional headers or as response body, which is
-     * response splitting. Module settings can come from an environment variable,
-     * so the value is checked rather than trusted.
-     *
-     * @name  The header name, used only for the warning.
-     * @value The configured value.
-     */
-    private boolean function isEmittableHeaderValue( required string name, required string value ) {
-
-        if ( findOneOf( chr( 13 ) & chr( 10 ), arguments.value ) ) {
-            logger.warn( "login: securityHeaders value for '#arguments.name#' contains a line break; header not sent." );
-            return false;
-        }
-
-        return true;
     }
 
 

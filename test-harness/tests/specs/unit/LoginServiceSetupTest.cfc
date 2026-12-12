@@ -83,7 +83,7 @@ component extends="tests.resources.BaseUnitSpec" {
 
                 model.$property( propertyName = "settings", mock = makeSettings() );
                 model.$property( propertyName = "logger", mock = mockLogger );
-                model.$( "getPendingStorage", mockStorage );
+                variables.pendingLogins = usePendingLogins( model, mockStorage );
                 model.$( "getTwoFactorProvider", provider );
             } );
 

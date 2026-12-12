@@ -1100,8 +1100,8 @@ component extends="tests.resources.BaseIntegrationSpec" appMapping="root" {
                That is the designed outcome, not a bug. The module must never fight a host that
                sends its own headers. It is also why these specs assert the SHAPE of the
                response (one header per name, no CSP) rather than the module's own values.
-               The module's values are pinned by the resolveSecurityHeaders() unit specs, and
-               the emission itself by the "security header emission" unit specs.
+               The module's values are pinned by the SecurityHeadersTest unit specs, and the
+               emission itself by the "security header emission" specs in LoginServiceTest.
 
                The cfhttp requests run outside the spec transaction and need the server up,
                the same as the Location header block above. */

@@ -31,6 +31,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Pending login state has one home (LOGIN-10).** The pending login, the
+  built-in set-up step, the device code, the single sign-on round trip and the
+  open passkey challenges moved out of `LoginService` into a new internal model,
+  `PendingLogins`. Nothing changes for hosts: every `LoginService` method keeps
+  its name and behavior. The new `LoginService.clearPendingState()` ends the
+  pending login and any single sign-on round trip in one call; the logout page
+  and every finished login use it. Open passkey challenges are kept, as before.
+
+- **Theme and security-header code has its own home (LOGIN-15).** The theme
+  (colour mode, palette, accent, prefix and the theme provider) moved into a new
+  internal model, `LoginTheme`, and the response security headers into
+  `SecurityHeaders`. Every `LoginService` method keeps its name and behavior,
+  including `applyLayout()`, `resolveTheme()`, `mergeProviderTheme()` and
+  `resolveSecurityHeaders()`. One visible difference: their log lines now use
+  those models' LogBox categories (`cblogin.models.LoginTheme` and
+  `cblogin.models.SecurityHeaders`). If you filter LogBox on the `LoginService`
+  category to see theme or header warnings, add these two.
+
 - **Breaking: the password is checked once (LOGIN-13).** The module now checks
   the password itself, once, through your user service's
   `isValidCredentials()`. It no longer calls the `authenticate()` of the
@@ -55,6 +73,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A bad security-header setting is logged once (LOGIN-15).** An unknown
+  `securityHeaders.frameOptions` or `referrerPolicy`, or a
+  `contentSecurityPolicy` with a line break, was logged on every page view.
+  It is now logged once per value until the next reinit. The headers that are
+  sent do not change.
 - The `mailService` setting is now honored. The module used
   `mailService@cbmailservices` whatever the setting said.
 - The password-changed email encodes the user's display name.

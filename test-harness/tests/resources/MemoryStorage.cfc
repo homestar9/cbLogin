@@ -64,4 +64,15 @@ component {
         return variables.data.keyExists( arguments.key );
     }
 
+    /**
+     * keys
+     *
+     * Returns every stored key, sorted, so a spec can see what is left.
+     */
+    array function keys() {
+        var result = structKeyArray( variables.data );
+        arraySort( result, "textnocase" );
+        return result;
+    }
+
 }

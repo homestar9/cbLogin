@@ -95,12 +95,12 @@ component extends="tests.resources.BaseUnitSpec" {
                 model.$property( propertyName = "settings", mock = testSettings );
                 model.$property( propertyName = "deviceVerification", mock = device );
                 model.$( "getMailService", mockMail );
-                model.$( "getPendingStorage", storage );
+                variables.pendingLogins = usePendingLogins( model, storage );
                 model.$( "getAuditService", mockAudit );
                 model.$( "getIpAddress", "10.0.0.7" );
                 model.$( "getRequestContext", requestContext );
                 model.$( "renderEmailBody", "body" );
-                model.$( "epochSeconds", 1000 );
+                pendingLogins.$( "epochSeconds", 1000 );
                 // sessionRotate() would rotate the test runner's own session.
                 model.$( "rotateSessionId" );
                 variables.mockInterceptors = createStub();
@@ -199,9 +199,9 @@ component extends="tests.resources.BaseUnitSpec" {
 
                     expect( model.startDeviceVerificationIfRequired( user, { via: "password" } ) ).toBeTrue();
                     // A new session, as an attacker who posts the password again would get.
-                    model.$( "getPendingStorage", new tests.resources.MemoryStorage() );
+                    pendingLogins.$( "getStorage", new tests.resources.MemoryStorage() );
                     expect( model.startDeviceVerificationIfRequired( user, { via: "password" } ) ).toBeTrue();
-                    model.$( "getPendingStorage", new tests.resources.MemoryStorage() );
+                    pendingLogins.$( "getStorage", new tests.resources.MemoryStorage() );
 
                     expect( function() {
                         model.startDeviceVerificationIfRequired( user, { via: "password" } );
@@ -248,7 +248,7 @@ component extends="tests.resources.BaseUnitSpec" {
                 } );
 
                 it( "refuses the code after it expires", function() {
-                    model.$( "epochSeconds", 1000 + testSettings.deviceVerification.codeMinutes * 60 + 1 );
+                    pendingLogins.$( "epochSeconds", 1000 + testSettings.deviceVerification.codeMinutes * 60 + 1 );
 
                     expect( model.verifyDeviceCode( code ).result ).toBe( "missing" );
                 } );
@@ -271,7 +271,7 @@ component extends="tests.resources.BaseUnitSpec" {
                     var first = sentCodes()[ 1 ];
                     var wrong = first == "000000" ? "111111" : "000000";
                     model.verifyDeviceCode( wrong );
-                    model.$( "epochSeconds", 1300 );
+                    pendingLogins.$( "epochSeconds", 1300 );
 
                     expect( model.resendDeviceCode() ).toBe( "sent" );
 
